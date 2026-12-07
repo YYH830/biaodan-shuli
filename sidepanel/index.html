@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>表单梳理</title>
+  <link rel="stylesheet" href="../shared/chrome.css">
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <div class="progress" id="progress" aria-hidden="true"><span></span></div>
+
+  <section class="pane pane-setup" id="paneSetup">
+    <div class="pane-scroll" id="setupScroll">
+      <button type="button" class="op-btn" id="setupBackBtn" hidden>
+        <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6 9 12l6 6"/></svg>
+        <span class="btn-label">返回</span>
+      </button>
+      <div class="intro-card setup-card">
+        <h1 class="pane-title">模型配置</h1>
+        <p class="pane-desc">密钥只保存在这台浏览器。</p>
+
+        <label class="field-label" for="setupBaseUrl">接口地址</label>
+        <p class="field-hint">一般不用改。</p>
+        <input class="text-field" id="setupBaseUrl" type="url" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://api.deepseek.com" value="https://api.deepseek.com">
+
+        <label class="field-label" for="setupModel">模型名称</label>
+        <p class="field-hint">默认 <code>deepseek-flash</code>。</p>
+        <input class="text-field" id="setupModel" type="text" spellcheck="false" autocomplete="off" placeholder="deepseek-flash" value="deepseek-flash">
+
+        <label class="field-label" for="setupApiKey">API 密钥</label>
+        <p class="field-hint" id="setupKeyHint">已保存时留空表示不更换。</p>
+        <div class="key-line">
+          <input class="text-field" id="setupApiKey" type="password" spellcheck="false" autocomplete="off" placeholder="输入密钥">
+          <button type="button" class="icon-btn" id="setupToggleKey" aria-label="显示密钥" title="显示密钥">
+            <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2.5 12S6.5 6 12 6s9.5 6 9.5 6-4 6-9.5 6S2.5 12 2.5 12Z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="action-row setup-actions">
+          <button type="button" class="op-btn primary" id="setupSaveBtn">
+            <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7"/></svg>
+            <span class="btn-label">保存并开始使用</span>
+          </button>
+          <button type="button" class="op-btn" id="setupTestBtn">
+            <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 12h10"/><path d="M12 7v10"/><circle cx="12" cy="12" r="9"/></svg>
+            <span class="btn-label">测试连接</span>
+          </button>
+        </div>
+        <p class="setup-status" id="setupStatus" role="status"></p>
+      </div>
+    </div>
+  </section>
+
+  <header class="app-bar" id="appBar" hidden>
+    <nav class="tabs" role="tablist" aria-label="功能">
+      <button type="button" class="tab active" id="tabForm" role="tab" aria-selected="true" data-tab="form">表单梳理</button>
+      <button type="button" class="tab" id="tabTemplates" role="tab" aria-selected="false" data-tab="templates">表单模版</button>
+      <button type="button" class="tab" id="tabChat" role="tab" aria-selected="false" data-tab="chat">AI对话</button>
+    </nav>
+  </header>
+
+  <section class="pane pane-form" id="paneForm" role="tabpanel" aria-labelledby="tabForm" hidden>
+    <div class="pane-scroll" id="formScroll">
+      <div class="form-intro" id="formIntro">
+        <div class="intro-card">
+          <h1 class="pane-title">当前表单</h1>
+                    <div class="action-row">
+            <button type="button" class="op-btn primary" id="captureFormBtn">
+              <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="4" y="4" width="16" height="16" rx="3"/>
+                <path d="M8 9h8M8 12h8M8 15h5"/>
+              </svg>
+              <span class="btn-label">抓取当前表单</span>
+            </button>
+            <button type="button" class="op-btn" id="formSettingsBtn">
+              <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"/>
+                <path d="M12 3.5v2.2M12 18.3v2.2M4.6 7.2l1.9 1.1M17.5 15.7l1.9 1.1M4.6 16.8l1.9-1.1M17.5 8.3l1.9-1.1"/>
+              </svg>
+              <span class="btn-label">模型配置</span>
+            </button>
+          </div>
+          <p class="pane-hint" id="formHint" hidden></p>
+        </div>
+      </div>
+      <div class="form-result" id="formResult" hidden></div>
+      <div class="form-notice" id="formNotice" hidden></div>
+    </div>
+  </section>
+
+  <section class="pane pane-templates" id="paneTemplates" role="tabpanel" aria-labelledby="tabTemplates" hidden>
+    <div class="pane-scroll" id="templateScroll">
+      <div class="intro-card">
+        <h1 class="pane-title">快速录入模版</h1>
+        <p class="pane-desc">先在页面填好再保存。不会自动登录。</p>
+        <div class="action-row">
+          <button type="button" class="op-btn primary" id="saveTemplateBtn">
+            <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 4h9l3 3v13H6z"/>
+              <path d="M9 4v5h7"/>
+              <path d="M9 14h6"/>
+            </svg>
+            <span class="btn-label">保存为模版</span>
+          </button>
+          <button type="button" class="op-btn" id="refreshTemplatesBtn">
+            <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 12a8 8 0 0 1 14-5"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 0 1-14 5"/><path d="M4 20v-5h5"/>
+            </svg>
+            <span class="btn-label">刷新</span>
+          </button>
+          <button type="button" class="op-btn" id="templateSettingsBtn">
+            <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M12 3.5v2.2M12 18.3v2.2M4.6 7.2l1.9 1.1M17.5 15.7l1.9 1.1M4.6 16.8l1.9-1.1M17.5 8.3l1.9-1.1"/>
+            </svg>
+            <span class="btn-label">模型配置</span>
+          </button>
+        </div>
+      </div>
+      <div class="template-panel" id="templatePanel"></div>
+      <div class="form-notice" id="templateNotice" hidden></div>
+    </div>
+  </section>
+
+  <section class="pane pane-chat" id="paneChat" role="tabpanel" aria-labelledby="tabChat" hidden>
+    <div class="thread-scroll" id="threadScroll">
+      <div class="thread" id="thread" aria-live="polite"></div>
+    </div>
+    <footer class="dock">
+      <div class="dock-tools">
+        <button type="button" class="op-btn" id="clearBtn" hidden>
+          <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 7h14"/>
+            <path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/>
+            <path d="M8 7l.8 12.2A1.5 1.5 0 0 0 10.3 20.5h3.4a1.5 1.5 0 0 0 1.5-1.3L16 7"/>
+          </svg>
+          <span class="btn-label">清空会话</span>
+        </button>
+        <button type="button" class="op-btn" id="settingsBtn">
+          <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M12 3.5v2.2M12 18.3v2.2M4.6 7.2l1.9 1.1M17.5 15.7l1.9 1.1M4.6 16.8l1.9-1.1M17.5 8.3l1.9-1.1"/>
+          </svg>
+          <span class="btn-label">模型配置</span>
+        </button>
+      </div>
+      <form class="composer" id="composer">
+        <label class="sr-only" for="input">和 AI 说要抓什么</label>
+        <textarea id="input" rows="1" placeholder="问当前页…"></textarea>
+        <button type="submit" class="op-btn primary send-btn" id="sendBtn" disabled>
+          <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4.5 12 19 5.5 14.5 19l-2.3-5.2L4.5 12Z"/>
+          </svg>
+          <span class="btn-label">发送</span>
+        </button>
+      </form>
+    </footer>
+  </section>
+
+  <script src="../content/extract.js"></script>
+  <script src="../content/readPage.js"></script>
+  <script src="../shared/api.js"></script>
+  <script src="../shared/writeup.js"></script>
+  <script src="../shared/table.js"></script>
+  <script src="../shared/prompt.js"></script>
+  <script src="../shared/markdown.js"></script>
+  <script src="../shared/templates.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

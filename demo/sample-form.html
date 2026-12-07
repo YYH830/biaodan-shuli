@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>示例注册表单</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; max-width: 640px; }
+    label, legend { display: block; margin-top: 12px; }
+    input, select, textarea { width: 100%; box-sizing: border-box; }
+    .form-text { color: #444; font-size: 13px; }
+    fieldset { margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <h1>示例注册表单</h1>
+  <p>这个页面用来试用「表单梳理」。下面的页脚和脚本里的话不应被当成字段规则。</p>
+
+  <form id="register" name="register" aria-label="注册">
+    <input type="hidden" name="csrf" value="csrf-token-should-not-leak">
+
+    <label for="realname">姓名 *</label>
+    <input id="realname" name="realname" required minlength="2" maxlength="20" pattern="^[\u4e00-\u9fff]{2,10}$" placeholder="请输入姓名" autocomplete="name" aria-describedby="realname-help">
+    <small class="form-text" id="realname-help">与证件一致</small>
+
+    <span id="nick-label">昵称</span>
+    <input id="nick" name="nick" aria-labelledby="nick-label" aria-describedby="nick-help" minlength="2" maxlength="12">
+    <span id="nick-help">2 到 12 个字符，不含空格</span>
+
+    <label>部门
+      <input name="dept" required placeholder="例如市场部">
+    </label>
+
+    <label for="mail">邮箱</label>
+    <input id="mail" name="mail" type="email" autocomplete="email" placeholder="name@example.com">
+
+    <label for="secret">密码</label>
+    <input id="secret" name="secret" type="password" autocomplete="new-password" minlength="8" value="SuperSecret123">
+
+    <label for="phone">手机</label>
+    <input id="phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel" pattern="^1\d{10}$" aria-describedby="phone-help">
+    <small id="phone-help">11 位大陆手机号</small>
+
+    <label for="age">年龄</label>
+    <input id="age" name="age" type="number" min="18" max="80" step="1">
+
+    <label for="birthday">出生日期</label>
+    <input id="birthday" name="birthday" type="date" min="1920-01-01" max="2010-12-31">
+
+    <label for="city">城市</label>
+    <select id="city" name="city" required>
+      <option value="">请选择</option>
+      <optgroup label="华北">
+        <option value="beijing">北京</option>
+        <option value="tianjin">天津</option>
+      </optgroup>
+      <optgroup label="华东">
+        <option value="shanghai">上海</option>
+      </optgroup>
+    </select>
+
+    <label for="title">职称</label>
+    <input id="title" name="title" list="titles" placeholder="可选择或自己填">
+    <datalist id="titles">
+      <option value="工程师"></option>
+      <option value="设计师"></option>
+    </datalist>
+
+    <fieldset>
+      <legend>性别</legend>
+      <label><input type="radio" name="gender" value="female" required> 女</label>
+      <label><input type="radio" name="gender" value="male"> 男</label>
+      <label><input type="radio" name="gender" value="other"> 其他</label>
+      <small class="form-text">请选择证件上的性别</small>
+    </fieldset>
+
+    <fieldset>
+      <legend>兴趣</legend>
+      <label><input type="checkbox" name="hobbies" value="read"> 阅读</label>
+      <label><input type="checkbox" name="hobbies" value="music"> 音乐</label>
+      <label><input type="checkbox" name="hobbies" value="sport" disabled> 运动</label>
+    </fieldset>
+
+    <label for="agree">
+      <input id="agree" name="agree" type="checkbox" required> 我已阅读说明
+    </label>
+
+    <label for="bio">简介</label>
+    <textarea id="bio" name="bio" maxlength="200" rows="3" placeholder="可选"></textarea>
+    <p class="form-text">不会公开展示</p>
+
+    <label for="resume">简历</label>
+    <input id="resume" name="resume" type="file" accept=".pdf,.doc" multiple>
+
+    <label for="locked">工号</label>
+    <input id="locked" name="locked" value="A-100" readonly>
+
+    <label for="oldmail">旧邮箱</label>
+    <input id="oldmail" name="oldmail" type="email" disabled>
+
+    <label for="code">邀请码</label>
+    <input id="code" name="code" aria-required="true" placeholder="选填，但辅助技术标为必填">
+
+    <div style="display:none">
+      <label for="company">公司</label>
+      <input id="company" name="company" value="honeypot-secret">
+    </div>
+
+    <input type="text" name="trap" aria-label="陷阱" style="position:absolute;left:-9999px" value="trap-secret">
+
+    <div role="textbox" aria-label="签名" contenteditable="true" id="sign"></div>
+  </form>
+
+  <form id="login" name="login" aria-label="登录">
+    <label for="user">用户名</label>
+    <input id="user" name="user" required>
+  </form>
+
+  <p>
+    <label for="loose">临时备注</label>
+    <input id="loose" name="loose" maxlength="30">
+  </p>
+
+  <iframe title="内部表单" srcdoc="<label for='inner'>内部编号</label><input id='inner' name='inner_code' required minlength='4'>"></iframe>
+
+  <footer>必须满 18 岁才能注册，这句话在页脚，不属于任何字段。</footer>
+  <script>
+    var serverOnly = "服务端校验：必须是会员";
+  </script>
+</body>
+</html>
