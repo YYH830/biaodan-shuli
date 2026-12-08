@@ -215,6 +215,7 @@ var FormTable = (function () {
   function baseSections(extraction) {
     var result = [];
     var index = 0;
+    var seenRows = {};
     (extraction && extraction.forms || []).forEach(function (form) {
       var buckets = [];
       var map = {};
@@ -223,6 +224,13 @@ var FormTable = (function () {
         var title = sectionTitleFor(form, field, hiddenSection);
         var legend = String((field && field.legend) || "").trim();
         var key = (hiddenSection ? "hidden:" : "visible:") + (legend ? "legend:" + legend : "form:" + (formTitle(form) || "none"));
+        var identifier = fieldIdentifier(field);
+        // 同源 iframe 里各渲染一份的同一表单（常见于后台列表页），只留第一次出现的字段。
+        if (identifier) {
+          var rowKey = (hiddenSection ? "h|" : "v|") + title + "|" + identifier + "|" + kindLabel(field);
+          if (seenRows[rowKey]) return;
+          seenRows[rowKey] = 1;
+        }
         if (!map[key]) {
           map[key] = { title: title, rows: [], hidden: !!hiddenSection };
           buckets.push(map[key]);
@@ -230,7 +238,7 @@ var FormTable = (function () {
         map[key].rows.push({
           index: index,
           name: fieldName(field),
-          id: fieldIdentifier(field),
+          id: identifier,
           type: kindLabel(field),
           required: requiredText(field),
           defaultValue: defaultValueText(field),

@@ -435,8 +435,37 @@ function extractFormFields() {
     return !!(el.disabled || el.getAttribute("aria-disabled") === "true" || el.hasAttribute("disabled"));
   }
 
+  /**
+   * layui 的下拉是「隐藏的原生 select + 只读 input 显示」两个节点。
+   * 显示用的 input 没有 name/id，要认回前面的 select 才能拿到字段身份和选项。
+   */
+  function layuiSelectFor(el) {
+    if (!el || !el.closest) return null;
+    var blob = classBlob(el);
+    var wrap = null;
+    if (el.tagName === "INPUT" && /\blayui-unselect\b/.test(blob)) {
+      wrap = el.closest(".layui-form-select");
+    } else if (/\blayui-form-select\b/.test(blob)) {
+      wrap = el;
+    } else if (el.closest(".xm-select-parent")) {
+      // xm-select：select 在 .xm-select-parent 前面，显示框在里面。
+      wrap = el.closest(".xm-select-parent");
+    }
+    if (!wrap) return null;
+    var node = wrap.previousElementSibling;
+    var hops = 0;
+    while (node && hops < 2) {
+      if (node.tagName === "SELECT") return node;
+      hops += 1;
+      node = node.previousElementSibling;
+    }
+    return null;
+  }
+
   function bindingControl(el) {
     if (!el) return null;
+    var layui = layuiSelectFor(el);
+    if (layui) return layui;
     if (isNativeControl(el)) return el;
     if (!el.querySelector) return null;
     var named = el.querySelector("select[name], input[name], textarea[name]");
@@ -519,7 +548,13 @@ function extractFormFields() {
     if (el.tagName === "INPUT") {
       var type = (el.getAttribute("type") || "text").toLowerCase();
       if (IGNORE_INPUT_TYPES[type]) return true;
+      // xm-select 的隐藏镜像输入，真正提交的是它前面的 select。
+      if (/\bxm-hide-input\b/.test(classBlob(el))) return true;
+      // 表格行前面的勾选列不是字段。
+      if (type === "checkbox" && el.closest && el.closest(".layui-table")) return true;
     }
+    // 分页条里的页码、每页条数不是表单字段。
+    if (el.closest && el.closest(".layui-table-page, .layui-laypage, .pagination, .pager, .dataTables_paginate")) return true;
     if (el.tagName === "BODY" || el.tagName === "HTML") return true;
     return false;
   }
@@ -652,6 +687,19 @@ function extractFormFields() {
           // 选择器拼不出来时，退回遍历 label。
         }
       });
+    } else if (el.getAttribute && el.getAttribute("name")) {
+      // layui 之类把 for 写成 name、控件本身没有 id：这个 for 指向不到任何元素时才按 name 认领。
+      var name = el.getAttribute("name");
+      var doc = ownerDocument(el);
+      if (!byId(doc, name)) {
+        rootsOf(doc).forEach(function (root) {
+          if (!root.querySelectorAll) return;
+          Array.prototype.forEach.call(root.querySelectorAll("label[for]"), function (label) {
+            var target = label.htmlFor || label.getAttribute("for") || "";
+            if (target === name) push(label);
+          });
+        });
+      }
     }
 
     var wrapped = el.closest ? el.closest("label") : null;
@@ -927,6 +975,36 @@ function extractFormFields() {
     return count;
   }
 
+  /**
+   * 一个表单项里可能并排放两组「标签 + 控件」（layui 的申请日期 / 申请人就是）。
+   * 优先取控件前面最近的那个有文字的标签，取不到再退回第一个。
+   */
+  function nearestLabelFor(parent, el, selectors) {
+    var cands = [];
+    try {
+      Array.prototype.forEach.call(parent.querySelectorAll(selectors), function (cand) {
+        if (!cand || cand === el) return;
+        if (cand.contains && cand.contains(el)) return;
+        if (isNativeControl(cand)) return;
+        if (!plainText(cand)) return;
+        cands.push(cand);
+      });
+    } catch (err) {
+      return null;
+    }
+    var best = null;
+    for (var i = 0; i < cands.length; i += 1) {
+      var before = false;
+      try {
+        before = !!(cands[i].compareDocumentPosition(el) & 4);
+      } catch (err) {
+        before = false;
+      }
+      if (before) best = cands[i];
+    }
+    return best || cands[0] || null;
+  }
+
   function formItemContext(el) {
     var node = el;
     var hops = 0;
@@ -962,29 +1040,19 @@ function extractFormFields() {
         var labelText = "";
         try {
           if (matched.label && parent.querySelector) {
-            Array.prototype.forEach.call(parent.querySelectorAll(matched.label), function (cand) {
-              if (labelText) return;
-              if (cand === el || (cand.contains && cand.contains(el))) return;
-              if (isNativeControl(cand)) return;
-              var text = plainText(cand);
-              if (text) {
-                labelText = text;
-                labelNode = cand;
-              }
-            });
+            var picked = nearestLabelFor(parent, el, matched.label);
+            if (picked) {
+              labelText = plainText(picked);
+              labelNode = picked;
+            }
           }
         } catch (err) {}
         if (!labelText && parent.querySelector) {
-          Array.prototype.forEach.call(parent.querySelectorAll("label, [class*='form-item__label'], [class*='form-item-label'], [class*='FormItem-label'], .layui-form-label"), function (cand) {
-            if (labelText) return;
-            if (cand === el || (cand.contains && cand.contains(el))) return;
-            if (isNativeControl(cand)) return;
-            var text = plainText(cand);
-            if (text) {
-              labelText = text;
-              labelNode = cand;
-            }
-          });
+          var fallback = nearestLabelFor(parent, el, "label, [class*='form-item__label'], [class*='form-item-label'], [class*='FormItem-label'], .layui-form-label");
+          if (fallback) {
+            labelText = plainText(fallback);
+            labelNode = fallback;
+          }
         }
         return {
           item: parent,
@@ -2849,6 +2917,8 @@ function extractFormFields() {
       "",
       MAX_TEXT
     );
+    // layui 显示框里的「请选择」是空选项文案，不是填写提示，别拿它当字段名或后缀。
+    if (layuiSelectFor(el)) placeholder = "";
     var labelText = (labelling && labelling.text) || "";
     var labelSource = (labelling && labelling.source) || "none";
 
@@ -2908,6 +2978,11 @@ function extractFormFields() {
       else kind = "custom";
     }
     kind = detectWidgetKind(el, kind);
+    if (layuiSelectFor(el)) {
+      // 显示框代表的就是前面那个 select，类型统一按下拉算，才能和原 select 合并成一行。
+      kind = "select";
+      kindSource = bind || el;
+    }
     if (kind === "custom" && bind && bind !== el) {
       kind = detectWidgetKind(bind, bind.tagName === "SELECT" ? "select" : (bind.getAttribute("type") || "text").toLowerCase());
       kindSource = bind;

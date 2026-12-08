@@ -1263,3 +1263,96 @@ assert.ok(sectionTitles.indexOf("未命名区块") === -1, "这些字段都有�
 assert.ok(sectionTitles.indexOf("编辑活动") === -1);
 
 console.log("extract 1.0.22 wrapped section titles: ok");
+
+const layuiHtml = `<!DOCTYPE html><body><form class="layui-form">
+<div class="layui-form-item">
+  <label class="layui-control-label layui-col-lg2">申请日期</label>
+  <div class="layui-col-lg4"><input type="text" name="BaoMingRiQi" class="layui-input"></div>
+  <label class="layui-control-label layui-col-lg2">申请人</label>
+  <div class="layui-col-lg4"><input type="text" name="ShouLiRen" class="layui-input"></div>
+</div>
+<div class="layui-form-item">
+  <label class="layui-control-label layui-col-lg2">性别</label>
+  <div class="layui-col-lg4">
+    <select name="XingBie"><option value="">请选择</option><option value="男">男</option><option value="女">女</option></select>
+    <div class="layui-unselect layui-form-select">
+      <div class="layui-select-title"><input type="text" placeholder="请选择" readonly class="layui-input layui-unselect"></div>
+      <dl class="layui-anim layui-anim-upbit"><dd lay-value="" class="layui-select-tips">请选择</dd><dd lay-value="男">男</dd></dl>
+    </div>
+  </div>
+</div>
+<div class="layui-form-item">
+  <label class="layui-control-label layui-col-lg2">准驾车型</label>
+  <div class="layui-col-lg4">
+    <select id="JiaShiZhengZhunJiaCheXing" xm-select="JiaShiZhengZhunJiaCheXing"><option value="">请选择</option><option value="C1">C1</option></select>
+    <div class="xm-select-parent">
+      <div class="xm-form-select">
+        <input class="xm-hide-input" type="text" name="JiaShiZhengZhunJiaCheXing">
+        <div class="xm-select-title">
+          <div class="xm-input xm-select"><div class="xm-select-label"><input type="text" class="xm-input xm-select-input"></div></div>
+          <div class="xm-select--suffix"><input type="text" placeholder="请选择" readonly class="xm-input"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</form>
+<div class="layui-inline">
+  <label class="layui-form-label" for="ShenFenZhengHaoMa">证件号码</label>
+  <div class="layui-input-inline"><input type="text" name="ShenFenZhengHaoMa" class="layui-input"></div>
+</div>
+<div class="layui-table-page">
+  <input type="text" class="layui-input" value="1">
+  <select name="pageSize"><option>10 条/页</option></select>
+</div>
+</body>`;
+
+const layuiDom = new JSDOM(layuiHtml, {
+  url: "https://example.com/layui",
+  runScripts: "outside-only",
+  pretendToBeVisual: true
+});
+load(layuiDom, "content/extract.js");
+const layuiFields = fieldsOf(layuiDom.window.extractFormFields());
+function layuiField(name) {
+  return layuiFields.filter((field) => field.name === name);
+}
+
+assert.equal(layuiField("BaoMingRiQi")[0].label, "申请日期", "同一表单项里两组标签要各归各的控件");
+assert.equal(layuiField("ShouLiRen")[0].label, "申请人");
+assert.equal(layuiField("ShenFenZhengHaoMa")[0].label, "证件号码", "label 的 for 写成 name 时也要认领");
+
+const sexFields = layuiField("XingBie");
+assert.equal(sexFields.length, 1, "layui 原生 select 和显示框只能留一行");
+assert.equal(sexFields[0].label, "性别");
+assert.equal(sexFields[0].kind, "select");
+assert.equal(sexFields[0].options.length, 3);
+
+const zhunJia = layuiFields.filter((field) => field.id === "JiaShiZhengZhunJiaCheXing");
+assert.equal(zhunJia.length, 1, "xm-select 的隐藏镜像和显示框要合并成一行");
+assert.equal(zhunJia[0].kind, "select");
+assert.equal(zhunJia[0].label, "准驾车型");
+assert.ok(layuiFields.every((field) => field.label.indexOf("（请选择）") === -1), "空选项文案不该当字段名后缀");
+assert.ok(layuiFields.every((field) => field.name !== "pageSize"), "分页条不算表单字段");
+console.log("extract layui label and mirror fields: ok");
+
+const dedupeCtx = {};
+vm.createContext(dedupeCtx);
+vm.runInContext(fs.readFileSync(path.join(root, "shared/table.js"), "utf8"), dedupeCtx);
+function fakeField(id, label) {
+  return {
+    id: id, name: id, label: label, kind: "text", type: "text",
+    required: false, options: [], help: [], constraints: {}, hidden: false
+  };
+}
+const dupExtraction = {
+  forms: [
+    { label: "搜索信息", fields: [fakeField("XingMing", "姓名"), fakeField("BaoMingRiQiCong", "报名申请日期从")], hiddenFields: [] },
+    { label: "搜索信息", fields: [fakeField("XingMing", "姓名"), fakeField("BaoMingRiQiCong", "报名申请日期从")], hiddenFields: [] }
+  ]
+};
+const dupSections = dedupeCtx.FormTable.sections(dupExtraction);
+const dupRows = dupSections.reduce((sum, section) => sum + section.rows.length, 0);
+assert.equal(dupRows, 2, "两个 iframe 里同样的字段只留一份");
+assert.equal(dupSections.length, 1);
+console.log("extract duplicate frames dedupe: ok");
