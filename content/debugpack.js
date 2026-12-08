@@ -6,6 +6,300 @@
  *
  * 目标是让助手看到表单及其外层标题/卡片的真实 DOM，不是做离线整站镜像。
  */
+/**
+ * 主文档 + 同源 iframe（含 srcdoc）的文档清单，导出 HTML 和截长图共用。
+ * path 是框架下标路径，用来在嵌套框架里定位。
+ */
+function walkSameOriginDocuments(topDoc) {
+  var list = [{ doc: topDoc, frame: null, path: [], synthetic: false }];
+  var blocked = 0;
+  function visit(root, depth, path) {
+    if (depth >= 3 || !root.querySelectorAll) return;
+    var frames = root.querySelectorAll("iframe, frame");
+    Array.prototype.forEach.call(frames, function (frame, index) {
+      var childPath = path.concat(index);
+      var child = null;
+      try { child = frame.contentDocument; } catch (err) { child = null; }
+      var srcdoc = "";
+      try { srcdoc = frame.getAttribute("srcdoc") || ""; } catch (err) { srcdoc = ""; }
+      var hasControls = false;
+      try {
+        hasControls = !!(child && child.querySelector &&
+          child.querySelector("input, textarea, select, [contenteditable='true']"));
+      } catch (err) { hasControls = false; }
+      // 文档里还没有渲染控件、但 srcdoc 本身带控件时，退回解析 srcdoc。
+      if (!hasControls && srcdoc && typeof DOMParser !== "undefined") {
+        try {
+          var parsed = new DOMParser().parseFromString(srcdoc, "text/html");
+          if (parsed && parsed.body &&
+              parsed.querySelector("input, textarea, select, [contenteditable='true']")) {
+            list.push({ doc: parsed, frame: frame, path: childPath, synthetic: true });
+            return;
+          }
+        } catch (err) {}
+      }
+      // 有文档就继续往下走，里面的嵌套框架还可能有表单。
+      if (child && child.body) {
+        list.push({ doc: child, frame: frame, path: childPath, synthetic: false });
+        visit(child, depth + 1, childPath);
+        return;
+      }
+      blocked += 1;
+    });
+  }
+  visit(topDoc, 0, []);
+  return { docs: list, blocked: blocked };
+}
+
+/** 从 CSS 文本里取 url(...) 的地址，只做去重，不做改写。 */
+function cssAssetUrls(text) {
+  var found = [];
+  var re = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
+  var match = null;
+  while ((match = re.exec(String(text || ""))) !== null) {
+    var value = String(match[2] || "").trim();
+    if (!value || value.charAt(0) === "#" || /^(data|blob|about|javascript):/i.test(value)) continue;
+    if (found.indexOf(value) === -1) found.push(value);
+  }
+  return found;
+}
+
+/** 一个文档里引用的资源地址（未去重到全局，交给侧栏统一处理）。 */
+function assetUrlsIn(doc) {
+  var urls = [];
+  if (!doc || !doc.querySelectorAll) return urls;
+  var base = "";
+  try { base = doc.baseURI || (doc.location && doc.location.href) || ""; } catch (err) { base = ""; }
+  function add(raw) {
+    if (raw == null) return;
+    var value = String(raw).trim();
+    if (!value || value.charAt(0) === "#") return;
+    if (/^(data|blob|javascript|mailto|tel|about):/i.test(value)) return;
+    var abs = "";
+    try { abs = base ? new URL(value, base).href : new URL(value).href; } catch (err) { return; }
+    if (!/^https?:/i.test(abs)) return;
+    if (urls.indexOf(abs) === -1) urls.push(abs);
+  }
+  function addSrcset(raw) {
+    String(raw || "").split(",").forEach(function (part) {
+      add(part.trim().split(/\s+/)[0]);
+    });
+  }
+  [
+    ["link[href]", "href"],
+    ["script[src]", "src"],
+    ["img[src]", "src"],
+    ["img[data-src]", "data-src"],
+    ["source[src]", "src"],
+    ["video[src]", "src"],
+    ["video[poster]", "poster"],
+    ["audio[src]", "src"],
+    ["track[src]", "src"],
+    ["embed[src]", "src"],
+    ["object[data]", "data"],
+    ["input[type='image'][src]", "src"],
+    ["iframe[src]", "src"],
+    ["frame[src]", "src"]
+  ].forEach(function (pair) {
+    Array.prototype.forEach.call(doc.querySelectorAll(pair[0]), function (el) {
+      add(el.getAttribute(pair[1]));
+    });
+  });
+  Array.prototype.forEach.call(doc.querySelectorAll("img[srcset], source[srcset]"), function (el) {
+    addSrcset(el.getAttribute("srcset"));
+  });
+  Array.prototype.forEach.call(doc.querySelectorAll("[style]"), function (el) {
+    cssAssetUrls(el.getAttribute("style") || "").forEach(add);
+  });
+  Array.prototype.forEach.call(doc.querySelectorAll("style"), function (el) {
+    cssAssetUrls(el.textContent || "").forEach(add);
+  });
+  return urls;
+}
+
+function shortHash(text) {
+  var hash = 5381;
+  var value = String(text || "");
+  for (var i = 0; i < value.length; i += 1) hash = ((hash << 5) + hash + value.charCodeAt(i)) >>> 0;
+  return hash.toString(36).slice(0, 8);
+}
+
+function guessAssetExtension(contentType) {
+  var type = String(contentType || "").split(";")[0].trim().toLowerCase();
+  var map = {
+    "text/css": ".css",
+    "text/javascript": ".js",
+    "application/javascript": ".js",
+    "application/x-javascript": ".js",
+    "text/html": ".html",
+    "application/json": ".json",
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/svg+xml": ".svg",
+    "image/webp": ".webp",
+    "image/x-icon": ".ico",
+    "font/woff": ".woff",
+    "font/woff2": ".woff2",
+    "application/font-woff": ".woff",
+    "font/ttf": ".ttf",
+    "font/otf": ".otf",
+    "application/vnd.ms-fontobject": ".eot"
+  };
+  return map[type] || "";
+}
+
+/** 资源在包里的路径：按原 host + path 放，只替换文件名里不能用的字符。 */
+function exportAssetPath(url, contentType) {
+  var parsed = null;
+  try { parsed = new URL(String(url)); } catch (err) { parsed = null; }
+  if (!parsed) return "assets/unknown-" + shortHash(url);
+  var host = String(parsed.host || "").replace(/[^A-Za-z0-9.-]/g, "_") || "host";
+  var segments = String(parsed.pathname || "").split("/").filter(Boolean).map(function (segment) {
+    var safe = segment.replace(/[^A-Za-z0-9._-]/g, "_");
+    if (safe === "." || safe === "..") safe = "_";
+    if (safe.length > 80) safe = safe.slice(0, 80);
+    return safe;
+  });
+  var name = segments.join("/") || "index";
+  var dot = name.lastIndexOf(".");
+  var slash = name.lastIndexOf("/");
+  var hasExt = dot > slash && dot !== -1;
+  var base = hasExt ? name.slice(0, dot) : name;
+  var ext = hasExt ? name.slice(dot) : guessAssetExtension(contentType);
+  if (parsed.search || parsed.hash) base += "__" + shortHash(parsed.search + parsed.hash);
+  return "assets/" + host + "/" + base + ext;
+}
+
+/**
+ * 导出前采集：每个文档的地址、渲染后 HTML、引用的资源。
+ * 只读；不提交表单，不点击任何按钮。
+ */
+function collectPageSources(rootDocument) {
+  var top = rootDocument || (typeof document !== "undefined" ? document : null);
+  if (!top) return { ok: false, message: "没有可导出的页面。", docs: [] };
+  var scanned = walkSameOriginDocuments(top);
+  var docs = [];
+  scanned.docs.forEach(function (item, index) {
+    var current = item.doc;
+    var url = "";
+    try {
+      var href = (current.location && current.location.href) || "";
+      if (/^https?:/i.test(href)) url = href;
+    } catch (err) { url = ""; }
+    var html = "";
+    try {
+      var doctype = "";
+      if (current.doctype && current.doctype.name) doctype = "<!DOCTYPE " + current.doctype.name + ">";
+      html = doctype + (current.documentElement ? current.documentElement.outerHTML : "");
+    } catch (err) { html = ""; }
+    var frameSrc = "";
+    if (item.frame) {
+      try { frameSrc = item.frame.getAttribute("src") || item.frame.getAttribute("name") || ""; } catch (err) { frameSrc = ""; }
+    }
+    docs.push({
+      index: index,
+      path: item.path || [],
+      frame: frameSrc,
+      url: url,
+      title: String(current.title || "").slice(0, 120),
+      html: html,
+      assets: assetUrlsIn(current)
+    });
+  });
+  return { ok: true, docs: docs, blocked: scanned.blocked };
+}
+
+/**
+ * 用页面自己的 fetch 取每个文档的源码：同源、带 cookie、带 referer。
+ * 只发 GET，不改页面，也不提交表单。
+ */
+function fetchRawDocuments() {
+  if (typeof document === "undefined" || !document) return Promise.resolve([]);
+  var scanned = walkSameOriginDocuments(document);
+  var targets = [];
+  scanned.docs.forEach(function (item) {
+    var url = "";
+    try {
+      var href = (item.doc.location && item.doc.location.href) || "";
+      if (/^https?:/i.test(href)) url = href;
+    } catch (err) { url = ""; }
+    if (!url) return;
+    if (targets.some(function (target) { return target.url === url; })) return;
+    targets.push({ url: url, path: item.path || [] });
+  });
+  return Promise.all(targets.map(function (target) {
+    var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, 15000) : null;
+    var options = { credentials: "include", cache: "no-store" };
+    if (controller) options.signal = controller.signal;
+    return fetch(target.url, options).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.text();
+    }).then(function (text) {
+      return { url: target.url, html: text, error: "" };
+    }, function (err) {
+      return { url: target.url, html: "", error: (err && err.message) || "读取失败" };
+    }).finally(function () {
+      if (timer) clearTimeout(timer);
+    });
+  }));
+}
+
+/**
+ * 页面自己发过的 XHR / fetch 地址，来自 performance 资源计时。
+ * 只读清单，不重放；重放交给 fetchApiResponses。
+ */
+function collectApiRequests() {
+  var entries = [];
+  try { entries = performance.getEntriesByType("resource") || []; } catch (err) { entries = []; }
+  var urls = [];
+  Array.prototype.forEach.call(entries, function (entry) {
+    var type = String((entry && entry.initiatorType) || "").toLowerCase();
+    if (type !== "xmlhttprequest" && type !== "fetch") return;
+    var url = String((entry && entry.name) || "");
+    if (!/^https?:/i.test(url)) return;
+    if (urls.indexOf(url) !== -1) return;
+    if (urls.length >= 80) return;
+    urls.push(url);
+  });
+  return urls;
+}
+
+/**
+ * 用页面自己的身份重放这些 GET，拿回接口返回的正文。
+ * 不提交表单，不改请求参数，也不发 POST。
+ */
+function fetchApiResponses() {
+  if (typeof document === "undefined" || !document) return Promise.resolve([]);
+  var urls = collectApiRequests();
+  var MAX_BYTES = 2 * 1024 * 1024;
+  return Promise.all(urls.map(function (url) {
+    var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, 15000) : null;
+    var options = {
+      credentials: "include",
+      cache: "no-store",
+      headers: { Accept: "application/json, text/plain, */*" }
+    };
+    if (controller) options.signal = controller.signal;
+    return fetch(url, options).then(function (res) {
+      var type = "";
+      try { type = res.headers.get("content-type") || ""; } catch (err) { type = ""; }
+      return res.text().then(function (text) {
+        if (String(text || "").length > MAX_BYTES) {
+          return { url: url, status: res.status, type: type, text: "", error: "返回太大，未保存" };
+        }
+        return { url: url, status: res.status, type: type, text: text, error: res.ok ? "" : "HTTP " + res.status };
+      });
+    }, function (err) {
+      return { url: url, status: 0, type: "", text: "", error: (err && err.message) || "读取失败" };
+    }).finally(function () {
+      if (timer) clearTimeout(timer);
+    });
+  }));
+}
+
 function captureDebugDom(rootDocument) {
   "use strict";
 
@@ -179,48 +473,6 @@ function captureDebugDom(rootDocument) {
   var view = doc.defaultView || (typeof window !== "undefined" ? window : null);
   try {
 
-  // 和 extractFormFields 一样：主文档、同源 iframe（含 srcdoc）里的表单都要导出。
-  function collectDocs(top) {
-    var list = [{ doc: top, frame: null, path: [] }];
-    var blocked = 0;
-    function visit(root, depth, path) {
-      if (depth >= 3 || !root.querySelectorAll) return;
-      var frames = root.querySelectorAll("iframe, frame");
-      Array.prototype.forEach.call(frames, function (frame, index) {
-        var childPath = path.concat(index);
-        var child = null;
-        try { child = frame.contentDocument; } catch (err) { child = null; }
-        var srcdoc = "";
-        try { srcdoc = frame.getAttribute("srcdoc") || ""; } catch (err) { srcdoc = ""; }
-        var hasControls = false;
-        try {
-          hasControls = !!(child && child.querySelector &&
-            child.querySelector("input, textarea, select, [contenteditable='true']"));
-        } catch (err) { hasControls = false; }
-        // 文档里还没有渲染控件、但 srcdoc 本身带控件时，退回解析 srcdoc。
-        if (!hasControls && srcdoc && typeof DOMParser !== "undefined") {
-          try {
-            var parsed = new DOMParser().parseFromString(srcdoc, "text/html");
-            if (parsed && parsed.body &&
-                parsed.querySelector("input, textarea, select, [contenteditable='true']")) {
-              list.push({ doc: parsed, frame: frame, path: childPath, synthetic: true });
-              return;
-            }
-          } catch (err) {}
-        }
-        // 有文档就继续往下走，里面的嵌套框架还可能有表单。
-        if (child && child.body) {
-          list.push({ doc: child, frame: frame, path: childPath });
-          visit(child, depth + 1, childPath);
-          return;
-        }
-        blocked += 1;
-      });
-    }
-    visit(top, 0, []);
-    return { docs: list, blocked: blocked };
-  }
-
   // 文档本身 + 打开的影子根，扫描范围与 extractFormFields 一致。
   function scanRoots(top) {
     var roots = [top];
@@ -336,7 +588,7 @@ function captureDebugDom(rootDocument) {
     });
   }
 
-  var scanned = collectDocs(doc);
+  var scanned = walkSameOriginDocuments(doc);
   var groups = [];
   scanned.docs.forEach(function (item) {
     var controls = controlsIn(item.doc);
@@ -749,6 +1001,7 @@ function buildExportFiles(pack, options) {
   var notes = ((pack && pack.notes) || []).slice();
   if (options.truncated) notes.push("长图只覆盖了表单区域的前几屏，更下面的部分没有截全。");
   if (options.shotNote) notes.push(options.shotNote);
+  if (options.extraNotes && options.extraNotes.length) notes = notes.concat(options.extraNotes);
   var page = (pack && pack.page) || {};
   var readme = [
     "前端导出",
@@ -763,6 +1016,9 @@ function buildExportFiles(pack, options) {
   if (options.pngBytes && options.pngBytes.length) {
     files.push({ name: "form-long.png", data: options.pngBytes });
   }
+  (options.extraFiles || []).forEach(function (file) {
+    if (file && file.name) files.push(file);
+  });
   return files;
 }
 

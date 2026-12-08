@@ -1303,6 +1303,246 @@
     });
   }
 
+  /**
+   * 导出时补抓源码和资源：只发 GET，不改页面、不提交表单。
+   * 拿不到就跳过，不挡住 HTML/长图的导出。
+   */
+  var MIRROR_MAX_FILES = 400;
+  var MIRROR_MAX_BYTES = 40 * 1024 * 1024;
+
+  function fetchWithTimeout(url, timeoutMs) {
+    var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs || 15000) : null;
+    var options = { credentials: "include" };
+    if (controller) options.signal = controller.signal;
+    return fetch(url, options).finally(function () {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  function runJobs(jobs, limit) {
+    var index = 0;
+    function next() {
+      if (index >= jobs.length) return Promise.resolve();
+      var job = jobs[index];
+      index += 1;
+      return Promise.resolve().then(job).then(next, next);
+    }
+    var runners = [];
+    var width = Math.min(limit || 4, jobs.length);
+    for (var i = 0; i < width; i += 1) runners.push(next());
+    return Promise.all(runners);
+  }
+
+  function padIndex(n) {
+    return n < 10 ? "00" + n : (n < 100 ? "0" + n : String(n));
+  }
+
+  function apiFileSlug(url) {
+    var path = "";
+    try { path = new URL(url).pathname; } catch (err) { path = ""; }
+    var base = String(path || "").split("/").filter(Boolean).pop() || "response";
+    base = base.replace(/[^A-Za-z0-9._-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+    if (base.length > 40) base = base.slice(0, 40);
+    return base || "response";
+  }
+
+  function collectMirrorFiles(sources, page, rawByUrl, apiList) {
+    var docs = (sources && sources.docs) || [];
+    var raw = rawByUrl || {};
+    var files = [];
+    var manifest = {
+      version: chrome.runtime.getManifest ? chrome.runtime.getManifest().version : "",
+      generatedAt: new Date().toISOString(),
+      page: page || null,
+      documents: [],
+      assets: [],
+      failed: [],
+      limits: { maxFiles: MIRROR_MAX_FILES, maxBytes: MIRROR_MAX_BYTES }
+    };
+    var notes = [];
+    var seen = {};
+    var pending = [];
+    var running = 0;
+    var bytes = 0;
+    var capped = false;
+
+    docs.forEach(function (doc, index) {
+      var entry = {
+        index: index + 1,
+        path: doc.path || [],
+        url: doc.url || "",
+        frame: doc.frame || "",
+        title: doc.title || "",
+        source: "",
+        rendered: ""
+      };
+      if (doc.html) {
+        entry.rendered = "rendered/" + (index + 1) + ".html";
+        files.push({ name: entry.rendered, data: doc.html });
+        bytes += doc.html.length;
+      }
+      (doc.assets || []).forEach(function (url) {
+        if (url && !seen[url]) pending.push(url);
+      });
+      manifest.documents.push(entry);
+    });
+
+    var apiIndex = { items: [], failed: [] };
+    (apiList || []).forEach(function (item) {
+      if (!item || !item.url) return;
+      if (item.error || typeof item.text !== "string") {
+        apiIndex.failed.push({ url: item.url, status: item.status || 0, error: item.error || "读取失败" });
+        return;
+      }
+      var type = String(item.type || "");
+      var isJson = /json/i.test(type) || /^\s*[\[{]/.test(String(item.text).slice(0, 200));
+      var name = "api/" + padIndex(apiIndex.items.length + 1) + "-" + apiFileSlug(item.url) + (isJson ? ".json" : ".txt");
+      files.push({ name: name, data: item.text });
+      bytes += item.text.length;
+      apiIndex.items.push({
+        url: item.url,
+        status: item.status || 0,
+        type: type,
+        file: name,
+        bytes: item.text.length
+      });
+    });
+
+    function fetchOne(url) {
+      return fetchWithTimeout(url, 15000).then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        var type = res.headers.get("content-type") || "";
+        return res.arrayBuffer().then(function (buf) {
+          return { bytes: new Uint8Array(buf), type: type };
+        });
+      });
+    }
+
+    function drain() {
+      return new Promise(function (resolve) {
+        function pump() {
+          if (!pending.length && running === 0) {
+            resolve();
+            return;
+          }
+          while (running < 6 && pending.length) {
+            var url = pending.shift();
+            if (!url || seen[url] === 2) continue;
+            if (files.length >= MIRROR_MAX_FILES || bytes >= MIRROR_MAX_BYTES) {
+              seen[url] = 2;
+              capped = true;
+              manifest.failed.push({ url: url, error: "超过打包上限，未抓取" });
+              continue;
+            }
+            seen[url] = 2;
+            running += 1;
+            (function (assetUrl) {
+              fetchOne(assetUrl).then(function (item) {
+                var name = exportAssetPath(assetUrl, item.type);
+                files.push({ name: name, data: item.bytes });
+                bytes += item.bytes.length;
+                manifest.assets.push({ url: assetUrl, file: name });
+                if (/text\/css/i.test(item.type) || /\.css(\?|#|$)/i.test(assetUrl)) {
+                  var text = "";
+                  try { text = new TextDecoder("utf-8").decode(item.bytes); } catch (err) { text = ""; }
+                  cssAssetUrls(text).forEach(function (raw) {
+                    var abs = "";
+                    try { abs = new URL(raw, assetUrl).href; } catch (err) { abs = ""; }
+                    if (abs && !seen[abs]) pending.push(abs);
+                  });
+                }
+              }, function (err) {
+                manifest.failed.push({ url: assetUrl, error: (err && err.message) || "读取失败" });
+              }).finally(function () {
+                running -= 1;
+                pump();
+              });
+            })(url);
+          }
+          if (!pending.length && running === 0) resolve();
+        }
+        pump();
+      });
+    }
+
+    var docJobs = docs.map(function (doc, index) {
+      if (!doc.url) return null;
+      return function () {
+        if (typeof raw[doc.url] === "string") {
+          var name = "source/" + (index + 1) + ".html";
+          files.push({ name: name, data: raw[doc.url] });
+          bytes += raw[doc.url].length;
+          manifest.documents[index].source = name;
+          return Promise.resolve();
+        }
+        return fetchWithTimeout(doc.url, 15000).then(function (res) {
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          return res.text();
+        }).then(function (text) {
+          var name = "source/" + (index + 1) + ".html";
+          files.push({ name: name, data: text });
+          bytes += text.length;
+          manifest.documents[index].source = name;
+        }, function (err) {
+          manifest.failed.push({ url: doc.url, error: "源码：" + ((err && err.message) || "读取失败") });
+        });
+      };
+    }).filter(Boolean);
+
+    return runJobs(docJobs, 4).then(drain).then(function () {
+      if (apiIndex.items.length || apiIndex.failed.length) {
+        files.push({ name: "api/index.json", data: JSON.stringify(apiIndex, null, 2) });
+      }
+      files.push({ name: "manifest.json", data: JSON.stringify(manifest, null, 2) });
+      if (manifest.documents.length) {
+        notes.push("已打包 " + manifest.documents.length + " 个文档的源码（source/）和渲染后 DOM（rendered/），以及 " +
+          manifest.assets.length + " 个资源（assets/）。");
+      }
+      if (manifest.failed.length) {
+        notes.push("有 " + manifest.failed.length + " 个资源没抓到，清单见 manifest.json。");
+      }
+      if (apiIndex.items.length) {
+        notes.push("已保存 " + apiIndex.items.length + " 个接口返回（api/），只重放页面自己发过的 GET，没有做任何提交。");
+      }
+      if (apiIndex.failed.length) {
+        notes.push("有 " + apiIndex.failed.length + " 个接口没能重放（可能需要 POST、跨域或超时），清单见 api/index.json。");
+      }
+      if (capped) notes.push("已到打包上限，后面的资源没有再抓。");
+      notes.push("源码按服务端返回原样保存，没有改写引用路径；本地双击 HTML 不会自动加载这些资源。");
+      notes.push("source/ 和 rendered/ 是原始内容，可能含 csrf/token 等隐藏字段值，不要随意外发。");
+      return { files: files, notes: notes };
+    });
+  }
+
+  function collectMirror(tabId, page) {
+    var job = runInPage(tabId, [], function () {
+      return collectPageSources();
+    }).then(function (sources) {
+      if (!sources || sources.ok === false) return { files: [], notes: [] };
+      // 源码优先用页面自己的 fetch 取：和当前登录态同源，带 cookie 和 referer。
+      var rawJob = runInPage(tabId, [], function () {
+        return typeof fetchRawDocuments === "function" ? fetchRawDocuments() : [];
+      }).catch(function () {
+        return [];
+      });
+      // 接口返回：只重放页面自己发过的 GET，不提交、不改参数。
+      var apiJob = runInPage(tabId, [], function () {
+        return typeof fetchApiResponses === "function" ? fetchApiResponses() : [];
+      }).catch(function () {
+        return [];
+      });
+      return Promise.all([rawJob, apiJob]).then(function (results) {
+        var rawByUrl = {};
+        ((results && results[0]) || []).forEach(function (item) {
+          if (item && item.url && item.html) rawByUrl[item.url] = item.html;
+        });
+        return collectMirrorFiles(sources, page, rawByUrl, (results && results[1]) || []);
+      });
+    });
+    return withTimeout(job, 90000, "源码抓取超时，已跳过这一部分");
+  }
+
   function exportDebugPack() {
     if (state.busy) return;
     setBusy(true, "export");
@@ -1312,6 +1552,7 @@
     var pack = null;
     var savedScroll = null;
     var savedFrames = null;
+    var mirror = { files: [], notes: [] };
     getActiveTab().then(assertReadableTab).then(function (active) {
       tab = active;
       return runInPage(tab.id, ["content/debugpack.js"], function () {
@@ -1337,36 +1578,44 @@
         "扩展版本 " + (chrome.runtime.getManifest ? chrome.runtime.getManifest().version : "未知") + "。",
         "长图计划 " + plan.shots.length + " 屏。"
       ]).concat(frameNotes);
-      if (!pack.box || !plan.shots.length) {
-        return { plan: plan, images: [], shotNote: "表单区域当前没有可见高度，包里只有 HTML。" };
-      }
-      savedFrames = (pack.frames || []).map(function (frame) {
-        return { path: frame.path, y: (frame.inner && frame.inner.scrollTop) || 0 };
-      });
-      return runInPage(tab.id, [], scrollPageTo, [{ x: plan.shots[0].scrollX, y: pack.viewport.scrollY }]).then(function (prev) {
-        savedScroll = prev || { x: pack.viewport.scrollX, y: pack.viewport.scrollY };
-        var images = [];
-        var chain = Promise.resolve();
-        plan.shots.forEach(function (shot) {
-          chain = chain.then(function () {
-            return runInPage(tab.id, [], scrollPageTo, [{ x: shot.scrollX, y: shot.scrollY }]);
-          }).then(function () {
-            if (!shot.framePath) return null;
-            return runInPage(tab.id, [], scrollFormFrame, [{ path: shot.framePath, y: shot.frameScroll }]);
-          }).then(function () {
-            // 截图接口每秒最多两次，间隔太短会直接报配额错误。
-            return waitMs(550);
-          }).then(function () {
-            return chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-          }).then(function (dataUrl) {
-            return loadDataUrl(dataUrl);
-          }).then(function (img) {
-            images.push(img);
-          });
+      return collectMirror(tab.id, pack.page).catch(function (err) {
+        return {
+          files: [],
+          notes: ["前端源码没有抓到：" + ((err && err.message) || "未知原因") + "；包里只有表单 HTML 和长图。"]
+        };
+      }).then(function (mirrorResult) {
+        mirror = mirrorResult;
+        if (!pack.box || !plan.shots.length) {
+          return { plan: plan, images: [], shotNote: "表单区域当前没有可见高度，包里只有 HTML。" };
+        }
+        savedFrames = (pack.frames || []).map(function (frame) {
+          return { path: frame.path, y: (frame.inner && frame.inner.scrollTop) || 0 };
         });
-        return withTimeout(chain.then(function () {
-          return { plan: plan, images: images, shotNote: "" };
-        }), 30000, "长图超时，已停止截图");
+        return runInPage(tab.id, [], scrollPageTo, [{ x: plan.shots[0].scrollX, y: pack.viewport.scrollY }]).then(function (prev) {
+          savedScroll = prev || { x: pack.viewport.scrollX, y: pack.viewport.scrollY };
+          var images = [];
+          var chain = Promise.resolve();
+          plan.shots.forEach(function (shot) {
+            chain = chain.then(function () {
+              return runInPage(tab.id, [], scrollPageTo, [{ x: shot.scrollX, y: shot.scrollY }]);
+            }).then(function () {
+              if (!shot.framePath) return null;
+              return runInPage(tab.id, [], scrollFormFrame, [{ path: shot.framePath, y: shot.frameScroll }]);
+            }).then(function () {
+              // 截图接口每秒最多两次，间隔太短会直接报配额错误。
+              return waitMs(550);
+            }).then(function () {
+              return chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+            }).then(function (dataUrl) {
+              return loadDataUrl(dataUrl);
+            }).then(function (img) {
+              images.push(img);
+            });
+          });
+          return withTimeout(chain.then(function () {
+            return { plan: plan, images: images, shotNote: "" };
+          }), 30000, "长图超时，已停止截图");
+        });
       });
     }).then(function (shot) {
       if (pack && pack.notes && pack.notes.indexOf("长图按标签页当时的可见宽度截取。侧栏打开时页面会窄一些；吸顶栏可能挡住后面几段的顶边，第一段仍包含顶部。") === -1) {
@@ -1381,7 +1630,9 @@
         return deliverExportZip(pack, {
           truncated: !!(shot.plan && shot.plan.truncated),
           shotNote: shotNote,
-          pngBytes: png && png.bytes
+          pngBytes: png && png.bytes,
+          extraFiles: mirror.files,
+          extraNotes: mirror.notes
         }, "");
       });
     }).catch(function (err) {
@@ -1389,7 +1640,9 @@
       var text = exportErrorText(err);
       if (pack && pack.hasForm && pack.html && (!err || err.code !== "no-form")) {
         return deliverExportZip(pack, {
-          shotNote: "长图没有截成：" + text
+          shotNote: "长图没有截成：" + text,
+          extraFiles: mirror.files,
+          extraNotes: mirror.notes
         }, "长图没有截成（" + text + "），已改为只下载 HTML。");
       }
       state.formNotice = { tone: "error", text: text };

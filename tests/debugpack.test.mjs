@@ -162,6 +162,109 @@ assert.equal(sampleWin.classifyCapture(packed).kind, "ok");
 assert.equal(sampleWin.classifyCapture({ ok: true, hasForm: true, html: "" }).kind, "error");
 console.log("debugpack classify capture: ok");
 
+const cssText = ".a{background:url('img/bg.png')} .b{background:url(\"../font/x.woff2\")} .c{background:url(data:image/gif;base64,AAA)} .d{background:url(#mask)} .e{background:url(img/bg.png)}";
+assert.deepEqual([...sampleWin.cssAssetUrls(cssText)], ["img/bg.png", "../font/x.woff2"]);
+assert.deepEqual([...sampleWin.cssAssetUrls("")], []);
+console.log("debugpack css asset urls: ok");
+
+const assetDom = new JSDOM(`<!DOCTYPE html><head>
+<base href="https://example.com/app/page.html">
+<link rel="stylesheet" href="/static/site.css">
+<script src="js/app.js"></script>
+<style>.hero{background:url("/img/hero.png")}</style>
+</head><body>
+<img src="../img/logo.png" srcset="../img/logo-2x.png 2x">
+<img data-src="https://cdn.example.net/lazy.jpg">
+<div style="background-image:url(/img/card.png)"></div>
+<a href="/other">链接不算资源</a>
+<img src="data:image/png;base64,AAA">
+</body>`, { url: "https://example.com/app/page.html", runScripts: "outside-only" });
+const assetWin = load(assetDom);
+const assetList = assetWin.assetUrlsIn(assetDom.window.document);
+assert.ok(assetList.indexOf("https://example.com/static/site.css") !== -1);
+assert.ok(assetList.indexOf("https://example.com/app/js/app.js") !== -1);
+assert.ok(assetList.indexOf("https://example.com/img/hero.png") !== -1);
+assert.ok(assetList.indexOf("https://example.com/img/logo.png") !== -1);
+assert.ok(assetList.indexOf("https://example.com/img/logo-2x.png") !== -1);
+assert.ok(assetList.indexOf("https://cdn.example.net/lazy.jpg") !== -1);
+assert.ok(assetList.indexOf("https://example.com/img/card.png") !== -1);
+assert.ok(!assetList.some((url) => url.indexOf("/other") !== -1));
+assert.ok(!assetList.some((url) => /^data:/.test(url)));
+console.log("debugpack document asset urls: ok");
+
+assert.equal(sampleWin.exportAssetPath("https://example.com/static/css/site.css", ""), "assets/example.com/static/css/site.css");
+assert.equal(sampleWin.exportAssetPath("https://example.com/api/logo", "image/png"), "assets/example.com/api/logo.png");
+assert.equal(sampleWin.exportAssetPath("https://example.com/static/site.css?v=2", "text/css"), "assets/example.com/static/site__" + sampleWin.shortHash("?v=2") + ".css");
+assert.match(sampleWin.exportAssetPath("https://example.com/字体 目录/a.woff2", ""), /^assets\/example.com\/[^/]+\/a\.woff2$/);
+assert.doesNotMatch(sampleWin.exportAssetPath("https://example.com/字体 目录/a.woff2", ""), /[\s%]/);
+assert.equal(sampleWin.exportAssetPath("https://example.com/", "text/html"), "assets/example.com/index.html");
+assert.match(sampleWin.exportAssetPath("不是地址", ""), /^assets\/unknown-/);
+assert.equal(sampleWin.guessAssetExtension("application/javascript; charset=utf-8"), ".js");
+assert.equal(sampleWin.guessAssetExtension("font/woff2"), ".woff2");
+assert.equal(sampleWin.guessAssetExtension("application/octet-stream"), "");
+console.log("debugpack asset path: ok");
+
+const sourceDom = new JSDOM(`<!DOCTYPE html><head><title>外层</title>
+<link rel="stylesheet" href="/css/shell.css"></head><body>
+<h1>平台</h1>
+<iframe name="mainFrame" src="form.html" srcdoc="&lt;html&gt;&lt;head&gt;&lt;title&gt;表单&lt;/title&gt;&lt;link rel='stylesheet' href='https://example.com/css/layui.css'&gt;&lt;/head&gt;&lt;body&gt;&lt;form id='apply'&gt;&lt;input name='XingMing'&gt;&lt;/form&gt;&lt;/body&gt;&lt;/html&gt;"></iframe>
+</body>`, { url: "https://example.com/shell/index.html", runScripts: "outside-only" });
+const sourceWin = load(sourceDom);
+const sources = sourceWin.collectPageSources(sourceDom.window.document);
+assert.equal(sources.ok, true);
+assert.ok(sources.docs.length >= 2);
+assert.equal(sources.docs[0].url, "https://example.com/shell/index.html");
+assert.equal(sources.docs[0].path.length, 0);
+assert.match(sources.docs[0].html, /平台/);
+assert.ok(sources.docs[0].assets.indexOf("https://example.com/css/shell.css") !== -1);
+const innerDoc = sources.docs[1];
+assert.deepEqual([...innerDoc.path], [0]);
+assert.equal(innerDoc.frame, "form.html");
+assert.match(innerDoc.html, /apply/);
+assert.ok(innerDoc.assets.indexOf("https://example.com/css/layui.css") !== -1);
+console.log("debugpack page sources: ok");
+
+assetWin.performance.getEntriesByType = (type) => (type === "resource" ? [
+  { initiatorType: "xmlhttprequest", name: "https://example.com/api/list" },
+  { initiatorType: "script", name: "https://example.com/js/app.js" },
+  { initiatorType: "fetch", name: "https://example.com/api/detail?id=1" },
+  { initiatorType: "fetch", name: "https://example.com/api/list" },
+  { initiatorType: "fetch", name: "blob:https://example.com/x" }
+] : []);
+assert.deepEqual([...assetWin.collectApiRequests()], [
+  "https://example.com/api/list",
+  "https://example.com/api/detail?id=1"
+]);
+assetWin.fetch = (url) => Promise.resolve({
+  ok: true,
+  status: 200,
+  headers: { get: () => "application/json; charset=utf-8" },
+  text: () => Promise.resolve(url.indexOf("detail") !== -1 ? "{\"a\":1}" : "[1,2]")
+});
+const apiPayloads = await assetWin.fetchApiResponses();
+assert.equal(apiPayloads.length, 2);
+assert.equal(apiPayloads[0].url, "https://example.com/api/list");
+assert.equal(apiPayloads[0].text, "[1,2]");
+assert.equal(apiPayloads[0].error, "");
+assert.match(apiPayloads[1].type, /json/);
+console.log("debugpack api responses: ok");
+
+const mirrorFiles = sampleWin.buildExportFiles(packed, {
+  extraFiles: [
+    { name: "source/1.html", data: "<html>源码</html>" },
+    { name: "assets/example.com/static/site.css", data: new Uint8Array([46, 97, 123, 125]) }
+  ],
+  extraNotes: ["已打包 1 个文档的源码。"]
+});
+assert.deepEqual([...mirrorFiles].map((file) => file.name), [
+  "readme.txt", "form.html", "source/1.html", "assets/example.com/static/site.css"
+]);
+assert.match(mirrorFiles[0].data, /已打包 1 个文档的源码/);
+const mirrorZip = sampleWin.buildStoredZip(mirrorFiles);
+assert.ok(zipNames(mirrorZip).indexOf("assets/example.com/static/site.css") !== -1);
+assert.ok(zipNames(mirrorZip).indexOf("source/1.html") !== -1);
+console.log("debugpack export keeps mirrored files: ok");
+
 function zipNames(bytes) {
   const found = [];
   for (let i = 0; i < bytes.length - 4; i += 1) {
