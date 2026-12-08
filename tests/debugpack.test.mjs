@@ -87,6 +87,38 @@ assert.equal(shortPlan.shots.length, 2);
 assert.equal(shortPlan.truncated, true);
 console.log("debugpack shot plan: ok");
 
+const framePlan = sampleWin.planFormShots({
+  regionsBox: null,
+  box: { top: 100, left: 0, width: 600, height: 400 },
+  frames: [{
+    index: 0,
+    box: { top: 100, left: 0, width: 600, height: 400 },
+    inner: { scrollHeight: 1300, clientHeight: 400, scrollTop: 0 }
+  }],
+  viewport: { width: 800, height: 700, pageWidth: 800, pageHeight: 700, scrollX: 0, scrollY: 0 }
+}, { maxShots: 8 });
+assert.equal(framePlan.shots.length, 4);
+assert.equal(framePlan.shots[0].frameIndex, 0);
+assert.equal(framePlan.shots[0].sliceTop, 100);
+assert.equal(framePlan.shots[0].sliceBottom, 500);
+assert.equal(framePlan.shots[3].frameScroll, 900);
+assert.equal(framePlan.shots[3].sliceTop, 400);
+assert.equal(framePlan.shots[3].sliceBottom, 500);
+assert.equal(framePlan.truncated, false);
+
+const frameBudget = sampleWin.planFormShots({
+  regionsBox: null,
+  frames: [{
+    index: 1,
+    box: { top: 0, left: 0, width: 600, height: 400 },
+    inner: { scrollHeight: 4000, clientHeight: 400, scrollTop: 0 }
+  }],
+  viewport: { width: 800, height: 700, pageWidth: 800, pageHeight: 700, scrollX: 0, scrollY: 0 }
+}, { maxShots: 2 });
+assert.equal(frameBudget.shots.length, 2);
+assert.equal(frameBudget.truncated, true);
+console.log("debugpack iframe shot plan: ok");
+
 const zip = sampleWin.buildStoredZip([
   { name: "readme.txt", data: "说明" },
   { name: "form.html", data: "<form></form>" },

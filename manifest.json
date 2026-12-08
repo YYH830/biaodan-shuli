@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "表单梳理",
-  "version": "1.0.28",
+  "version": "1.0.29",
   "description": "打开侧栏先配置模型，再在「表单梳理」「表单模版」「AI对话」中使用。抓取后可 AI 补全缺口并标注。供个人本地加载。",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -12,6 +12,7 @@
     "downloads"
   ],
   "host_permissions": [
+    "<all_urls>",
     "http://*/*",
     "https://*/*"
   ],

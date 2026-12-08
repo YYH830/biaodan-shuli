@@ -1311,6 +1311,7 @@
     var tab = null;
     var pack = null;
     var savedScroll = null;
+    var savedFrames = null;
     getActiveTab().then(assertReadableTab).then(function (active) {
       tab = active;
       return runInPage(tab.id, ["content/debugpack.js"], function () {
@@ -1328,6 +1329,9 @@
       if (!pack.box || !plan.shots.length) {
         return { plan: plan, images: [], shotNote: "表单区域当前没有可见高度，包里只有 HTML。" };
       }
+      savedFrames = (pack.frames || []).map(function (frame) {
+        return { index: frame.index, y: (frame.inner && frame.inner.scrollTop) || 0 };
+      });
       return runInPage(tab.id, [], scrollPageTo, [{ x: plan.shots[0].scrollX, y: pack.viewport.scrollY }]).then(function (prev) {
         savedScroll = prev || { x: pack.viewport.scrollX, y: pack.viewport.scrollY };
         var images = [];
@@ -1336,7 +1340,11 @@
           chain = chain.then(function () {
             return runInPage(tab.id, [], scrollPageTo, [{ x: shot.scrollX, y: shot.scrollY }]);
           }).then(function () {
-            return waitMs(160);
+            if (shot.frameIndex == null) return null;
+            return runInPage(tab.id, [], scrollFormFrame, [{ index: shot.frameIndex, y: shot.frameScroll }]);
+          }).then(function () {
+            // 截图接口每秒最多两次，间隔太短会直接报配额错误。
+            return waitMs(550);
           }).then(function () {
             return chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
           }).then(function (dataUrl) {
@@ -1347,7 +1355,7 @@
         });
         return withTimeout(chain.then(function () {
           return { plan: plan, images: images, shotNote: "" };
-        }), 20000, "长图超时，已停止截图");
+        }), 30000, "长图超时，已停止截图");
       });
     }).then(function (shot) {
       if (pack && pack.notes && pack.notes.indexOf("长图按标签页当时的可见宽度截取。侧栏打开时页面会窄一些；吸顶栏可能挡住后面几段的顶边，第一段仍包含顶部。") === -1) {
@@ -1371,14 +1379,19 @@
       if (pack && pack.hasForm && pack.html && (!err || err.code !== "no-form")) {
         return deliverExportZip(pack, {
           shotNote: "长图没有截成：" + text
-        }, "长图没有截成，已改为只下载 HTML。");
+        }, "长图没有截成（" + text + "），已改为只下载 HTML。");
       }
       state.formNotice = { tone: "error", text: text };
       return null;
     }).finally(function () {
-      var restore = savedScroll
+      var restore = savedScroll && tab
         ? runInPage(tab.id, [], scrollPageTo, [savedScroll]).catch(function () {})
         : Promise.resolve();
+      if (tab && savedFrames && savedFrames.length) {
+        restore = restore.then(function () {
+          return runInPage(tab.id, [], restoreFormFrames, [savedFrames]).catch(function () {});
+        });
+      }
       restore.finally(function () {
         setBusy(false);
         renderFormPane();

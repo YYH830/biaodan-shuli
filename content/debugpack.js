@@ -396,24 +396,56 @@ function captureDebugDom(rootDocument) {
   });
 
   var union = null;
-  function addBox(box) {
-    if (!box) return;
-    if (!(box.right - box.left > 1) || !(box.bottom - box.top > 1)) return;
-    if (!union) union = { top: box.top, left: box.left, right: box.right, bottom: box.bottom };
-    else {
-      union.top = Math.min(union.top, box.top);
-      union.left = Math.min(union.left, box.left);
-      union.right = Math.max(union.right, box.right);
-      union.bottom = Math.max(union.bottom, box.bottom);
-    }
+  var regionsUnion = null;
+  function addBox(target, box) {
+    if (!box) return target;
+    if (!(box.right - box.left > 1) || !(box.bottom - box.top > 1)) return target;
+    if (!target) return { top: box.top, left: box.left, right: box.right, bottom: box.bottom };
+    target.top = Math.min(target.top, box.top);
+    target.left = Math.min(target.left, box.left);
+    target.right = Math.max(target.right, box.right);
+    target.bottom = Math.max(target.bottom, box.bottom);
+    return target;
   }
   groups.forEach(function (group) {
     if (group.frame) {
-      addBox(frameBox(group.frame));
+      union = addBox(union, frameBox(group.frame));
       return;
     }
     group.regions.forEach(function (region) {
-      addBox(rectInTop(region, doc));
+      var rect = rectInTop(region, doc);
+      if (!rect) return;
+      union = addBox(union, rect);
+      regionsUnion = addBox(regionsUnion, rect);
+    });
+  });
+
+  // iframe 里的表单没法靠窗口滚动展开，长图要单独滚框架内部的内容。
+  var frameEls = doc.querySelectorAll("iframe, frame");
+  var framesInfo = [];
+  groups.forEach(function (group) {
+    if (!group.frame) return;
+    if (group.frame.ownerDocument !== doc) return;
+    var index = Array.prototype.indexOf.call(frameEls, group.frame);
+    if (index < 0) return;
+    if (framesInfo.some(function (item) { return item.index === index; })) return;
+    var frameRect = frameBox(group.frame);
+    if (!frameRect) return;
+    var scroller = null;
+    try { scroller = findFormScroller(group.doc); } catch (err) { scroller = null; }
+    framesInfo.push({
+      index: index,
+      box: {
+        top: frameRect.top,
+        left: frameRect.left,
+        width: Math.max(1, frameRect.right - frameRect.left),
+        height: Math.max(1, frameRect.bottom - frameRect.top)
+      },
+      inner: scroller ? {
+        scrollHeight: scroller.scrollHeight || 0,
+        clientHeight: scroller.clientHeight || 0,
+        scrollTop: scroller.scrollTop || 0
+      } : { scrollHeight: 0, clientHeight: 0, scrollTop: 0 }
     });
   });
 
@@ -456,6 +488,13 @@ function captureDebugDom(rootDocument) {
     html: parts.join("\n\n"),
     notes: notes,
     box: box,
+    regionsBox: regionsUnion ? {
+      top: regionsUnion.top,
+      left: regionsUnion.left,
+      width: Math.max(1, regionsUnion.right - regionsUnion.left),
+      height: Math.max(1, regionsUnion.bottom - regionsUnion.top)
+    } : null,
+    frames: framesInfo,
     overlay: Math.round(overlay || 0),
     viewport: {
       width: (view && view.innerWidth) || 0,
@@ -475,6 +514,52 @@ function captureDebugDom(rootDocument) {
   }
 }
 
+/** iframe 内部的可滚动容器：文档本身优先，其次是 overflow 为 auto/scroll 的容器。 */
+function findFormScroller(target) {
+  var root = null;
+  try {
+    root = target.scrollingElement || target.documentElement || target.body;
+  } catch (err) { root = null; }
+  if (root && root.scrollHeight > root.clientHeight + 4) return root;
+  var view = null;
+  try { view = target.defaultView; } catch (err) { view = null; }
+  if (!view || !target.querySelectorAll) return root;
+  var all = target.querySelectorAll("div, section, main, article");
+  for (var i = 0; i < all.length; i += 1) {
+    var el = all[i];
+    if (el.scrollHeight <= el.clientHeight + 4) continue;
+    var style = null;
+    try { style = view.getComputedStyle(el); } catch (err) { style = null; }
+    if (style && /(auto|scroll)/.test(style.overflowY)) return el;
+  }
+  return root;
+}
+
+/**
+ * 长图分段时滚动 iframe 自己的内容。
+ * 顶层文档的窗口滚动由侧栏的 scrollPageTo 负责，这里只管框架内部。
+ */
+function scrollFormFrame(pos) {
+  var frames = document.querySelectorAll("iframe, frame");
+  var frame = frames[pos && pos.index];
+  if (!frame) return null;
+  var doc = null;
+  try { doc = frame.contentDocument; } catch (err) { doc = null; }
+  if (!doc || !doc.body) return null;
+  var scroller = findFormScroller(doc);
+  if (!scroller) return null;
+  var prev = scroller.scrollTop || 0;
+  scroller.scrollTop = (pos && pos.y) || 0;
+  return { index: pos.index, prev: prev, applied: scroller.scrollTop || 0 };
+}
+
+/** 截完把 iframe 滚回原位，不改动用户看到的位置。 */
+function restoreFormFrames(list) {
+  (list || []).forEach(function (item) {
+    scrollFormFrame({ index: item && item.index, y: (item && item.y) || 0 });
+  });
+}
+
 function classifyCapture(pack) {
   if (!pack) return { kind: "error", message: "没有读到页面结构。未导出。" };
   if (pack.ok === false || !pack.hasForm) {
@@ -485,12 +570,11 @@ function classifyCapture(pack) {
 }
 
 /**
- * 把表单区域拆成若干次「滚到某一位置再截当前视口」的计划。
+ * 顶层文档里的表单区域：滚窗口，按视口切段。
  * 坐标都是 CSS 像素。第一段含顶部；后面的段避开吸顶栏盖住的那一截（上一张已经截到了）。
  */
-function planFormShots(pack, options) {
-  var box = pack && pack.box;
-  var vp = (pack && pack.viewport) || {};
+function planWindowShots(box, vp, packOverlay, maxShots) {
+  vp = vp || {};
   if (!box || !(box.height > 1)) return { shots: [], truncated: false };
   var pad = 12;
   var viewH = vp.height || 800;
@@ -501,13 +585,13 @@ function planFormShots(pack, options) {
   var bottom = Math.min(pageH, box.top + box.height + pad);
   var left = Math.max(0, box.left - pad);
   var right = Math.min(pageW, box.left + box.width + pad);
-  var maxShots = (options && options.maxShots) || 8;
-  var overlay = Math.max(0, Math.min(pack.overlay || 0, viewH * 0.35));
+  var max = maxShots || 8;
+  var overlay = Math.max(0, Math.min(packOverlay || 0, viewH * 0.35));
   var maxScrollY = Math.max(0, pageH - viewH);
   var scrollX = Math.max(0, Math.min(left, Math.max(0, pageW - viewW)));
   var shots = [];
   var cursor = top;
-  while (cursor < bottom - 1 && shots.length < maxShots) {
+  while (cursor < bottom - 1 && shots.length < max) {
     var scrollY = Math.min(Math.max(0, cursor), maxScrollY);
     var visTop = scrollY;
     var visBottom = scrollY + viewH;
@@ -531,6 +615,88 @@ function planFormShots(pack, options) {
   }
   var covered = shots.length ? shots[shots.length - 1].sliceBottom : top;
   return { shots: shots, truncated: covered < bottom - 2, top: top, bottom: bottom };
+}
+
+/**
+ * iframe 里的表单：窗口只负责把框架露出来，真正的分段靠滚框架内部的内容。
+ * 每段的裁剪高度按「新露出来的那一截」算，避免和上一张重复。
+ */
+function planFrameShots(frame, vp, budget) {
+  vp = vp || {};
+  var box = frame && frame.box;
+  var inner = (frame && frame.inner) || {};
+  var clientH = box ? box.height : 0;
+  var scrollH = Math.max(clientH || 0, inner.scrollHeight || 0);
+  var maxScroll = Math.max(0, scrollH - clientH);
+  if (!box || clientH < 2 || !budget) return { shots: [], truncated: maxScroll > 2 };
+  var viewH = vp.height || 800;
+  var viewW = vp.width || 1200;
+  var pageH = vp.pageHeight || (box.top + box.height);
+  var pageW = vp.pageWidth || (box.left + box.width);
+  var maxScrollY = Math.max(0, pageH - viewH);
+  var scrollY = Math.min(Math.max(0, box.top), maxScrollY);
+  var scrollX = Math.min(Math.max(0, box.left), Math.max(0, pageW - viewW));
+  var visTop = Math.max(box.top, scrollY);
+  var visBottom = Math.min(box.top + box.height, scrollY + viewH);
+  var visLeft = Math.max(box.left, scrollX);
+  var visRight = Math.min(box.left + box.width, scrollX + viewW);
+  if (visBottom - visTop < 2 || visRight - visLeft < 2) return { shots: [], truncated: true };
+  var shots = [];
+  var covered = 0;
+  var offset = 0;
+  while (shots.length < budget) {
+    var scroll = Math.min(offset, maxScroll);
+    var start = scroll + (visTop - box.top);
+    var end = Math.min(scroll + (visBottom - box.top), scrollH);
+    if (start < covered) start = covered;
+    if (end <= start + 1) break;
+    shots.push({
+      scrollX: scrollX,
+      scrollY: scrollY,
+      frameIndex: frame.index,
+      frameScroll: scroll,
+      sliceTop: box.top + (start - scroll),
+      sliceBottom: box.top + (end - scroll),
+      sliceLeft: visLeft,
+      sliceRight: visRight
+    });
+    covered = end;
+    if (scroll >= maxScroll) break;
+    offset += clientH;
+  }
+  return { shots: shots, truncated: covered < scrollH - 2 };
+}
+
+/**
+ * 把表单区域拆成若干次「滚到某一位置再截当前视口」的计划。
+ * iframe 里的区域按框架自己的滚动高度分段。
+ */
+function planFormShots(pack, options) {
+  var maxShots = (options && options.maxShots) || 8;
+  var vp = (pack && pack.viewport) || {};
+  var windowBox = pack && (pack.regionsBox !== undefined ? pack.regionsBox : pack.box);
+  var windowPlan = planWindowShots(windowBox, vp, pack && pack.overlay, maxShots);
+  var shots = windowPlan.shots.slice();
+  var truncated = windowPlan.truncated;
+  var hasWindowShots = shots.length > 0;
+  ((pack && pack.frames) || []).forEach(function (frame) {
+    var inner = (frame && frame.inner) || {};
+    // 顶层区域已经覆盖了这一块，框架又不能滚动时不必再截一遍。
+    if (hasWindowShots && !(inner.scrollHeight > inner.clientHeight + 2)) return;
+    if (shots.length >= maxShots) {
+      truncated = true;
+      return;
+    }
+    var plan = planFrameShots(frame, vp, maxShots - shots.length);
+    if (plan.shots.length) shots = shots.concat(plan.shots);
+    if (plan.truncated) truncated = true;
+  });
+  return {
+    shots: shots,
+    truncated: truncated,
+    top: windowPlan.top,
+    bottom: windowPlan.bottom
+  };
 }
 
 function debugPackStamp(date) {
