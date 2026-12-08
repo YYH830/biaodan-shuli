@@ -85,7 +85,8 @@ assert.equal(sections[2].rows[0].id, "csrf");
 assert.match(sections[2].rows[0].description, /当前隐藏，可能为条件显示/);
 assert.equal(sections[3].title, "登录");
 assert.equal(sections[3].rows[0].required, "是");
-assert.match(sections[3].rows[0].description, /标签文字含必填标记|必填标记/);
+assert.equal(sections[3].rows[0].description, "");
+assert.doesNotMatch(sections[3].rows[0].description, /必填标记|伪元素|样式类|数据属性/);
 
 const md = FormTable.markdown(extraction, { 0: "可能是真实姓名，例如张三" });
 assert.match(md, /## 注册/);
@@ -160,10 +161,13 @@ const placeholderSections = FormTable.sections({
   }]
 });
 assert.equal(placeholderSections[0].rows[0].type, "日期范围");
-assert.match(placeholderSections[0].rows[0].description, /表单项标签/);
-assert.match(placeholderSections[0].rows[1].description, /名称来自占位符/);
+assert.equal(placeholderSections[0].rows[0].description, "");
+assert.doesNotMatch(placeholderSections[0].rows[0].description, /表单项标签|占位符/);
+assert.equal(placeholderSections[0].rows[1].description, "");
+assert.doesNotMatch(placeholderSections[0].rows[1].description, /名称来自占位符/);
 assert.equal(placeholderSections[0].rows[2].type, "级联选择");
-assert.match(placeholderSections[0].rows[2].description, /选项当前未渲染/);
+assert.match(placeholderSections[0].rows[2].description, /页面上还没有选项/);
+assert.doesNotMatch(placeholderSections[0].rows[2].description, /未渲染/);
 assert.equal(placeholderSections[0].rows[2].valueSource, "");
 assert.equal(placeholderSections[0].rows[3].type, "下拉选择");
 assert.equal(placeholderSections[0].rows[3].valueSource, "前端固定");
@@ -196,7 +200,8 @@ assert.doesNotMatch(osRows[1].description, /前端固定/);
 assert.equal(osRows[2].valueSource, "前端固定");
 assert.match(osRows[2].description, /选项当前未展开/);
 assert.equal(osRows[3].valueSource, "");
-assert.match(osRows[3].description, /选项当前未渲染/);
+assert.match(osRows[3].description, /页面上还没有选项/);
+assert.doesNotMatch(osRows[3].description, /未渲染/);
 assert.equal(osRows[4].valueSource, "");
 assert.doesNotMatch(osRows[4].description, /接口获取/);
 
@@ -278,3 +283,45 @@ assert.match(aiMd, /与参与人员区块联动 〔AI补全〕/);
 assert.doesNotMatch(aiMd, /地点 〔AI补全〕/);
 assert.doesNotMatch(aiMd, /不要改地点/);
 console.log("table AI补全 mark: ok");
+
+// 字段说明不写抽取套话：必填看「是否必填」列，短碎片和内部属性留空
+const noiseSections = FormTable.sections({
+  forms: [{
+    label: "活动",
+    fields: [{
+      label: "出差时间（开始日期）",
+      labelSource: "form-item+placeholder",
+      nameFromPlaceholder: false,
+      kind: "date",
+      required: true,
+      labelSuggestsRequired: true,
+      requiredMarkNote: "CSS 伪元素（::before/::after）含必填标记；样式类或数据属性标明必填",
+      requiredSources: ["css-pseudo", "class"],
+      placeholder: "开始日期",
+      constraints: { autocomplete: "off" },
+      help: [
+        { text: "名称来自表单项标签，并用占位符区分同组控件", source: "名称来源" },
+        { text: "至", source: "相邻文字" },
+        { text: "与证件一致", source: "aria-describedby" },
+        { text: "可动态增行（页面上有添加行控件；未点击）", source: "结构" }
+      ]
+    }],
+    hiddenFields: [{
+      label: "备用",
+      kind: "text",
+      hidden: true,
+      hiddenReason: "父级 display:none",
+      labelSuggestsRequired: true,
+      requiredMarkNote: "CSS 伪元素（::before/::after）含必填标记"
+    }]
+  }]
+});
+const noiseRow = noiseSections[0].rows[0];
+assert.equal(noiseRow.required, "是");
+assert.match(noiseRow.description, /与证件一致/);
+assert.match(noiseRow.description, /可以继续添加行/);
+assert.doesNotMatch(noiseRow.description, /表单项标签|占位符区分|自动填充|至|CSS|伪元素|::before|::after|数据属性|样式类|必填标记|display/);
+const hiddenNoise = noiseSections[1].rows[0];
+assert.match(hiddenNoise.description, /当前隐藏，可能为条件显示/);
+assert.doesNotMatch(hiddenNoise.description, /display|伪元素|必填标记|值未读取/);
+console.log("table description noise: ok");

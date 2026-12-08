@@ -72,12 +72,6 @@ var FormTable = (function () {
     return field.required || field.labelSuggestsRequired ? "是" : "否";
   }
 
-  function hasHtmlRequired(field) {
-    return (field.requiredSources || []).some(function (source) {
-      return source === "required" || source === "aria-required";
-    });
-  }
-
   function joinOptions(options, omitted) {
     var names = (options || []).map(function (option) {
       var text = option.label || option.value || "（空）";
@@ -121,58 +115,81 @@ var FormTable = (function () {
     return parts.join("；");
   }
 
+  /**
+   * 字段说明只留给梳理业务有用的话。
+   * 名称怎么对上的、星号是怎么画的、autocomplete=off、单独一个「至」，都不写。
+   * 必填已经在「是否必填」列，这里不再重复。
+   */
+  function noiseHint(text) {
+    var value = String(text || "").replace(/\s+/g, " ").trim();
+    if (!value) return true;
+    if (value.length <= 1) return true;
+    if (/^(至|到|~|～|—|–|-|\/|\*|＊|·|、|和|与|及|off|on|none|auto|必填|选填|可选|必选)$/i.test(value)) return true;
+    if (/^[*\s＊·•.。,，、:：;；~\-—–\/]+$/.test(value)) return true;
+    if (/css|伪元素|::before|::after|数据属性|样式类|aria-|display\s*:|visibility|opacity|html\s*校验|虚拟滚动|未渲染|标明必填|含必填标记|必填标记|必填星号/i.test(value)) return true;
+    if (/名称来自|表单项标签|占位符区分|自动填充/.test(value)) return true;
+    return false;
+  }
+
+  function plainHelpText(field, item) {
+    if (!item) return "";
+    var source = item.source || "";
+    if (source === "名称来源" || source === "可见性" || source === "选项") return "";
+    var text = String(item.text || "").replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    if (/可动态增行|添加行控件/.test(text)) return "可以继续添加行";
+    if (/动态增行/.test(text)) return "可以添加多行，这里只列出当前已有的行";
+    if (/富文本|代码编辑器|编辑器框架/.test(text)) return "富文本，不读取正文";
+    text = text.replace(/[；;]\s*未读取已填内容/g, "").trim();
+    var label = String(field.label || "").trim();
+    var placeholder = String(field.placeholder || "").trim();
+    if (text === label || text === placeholder) return "";
+    if (noiseHint(text)) return "";
+    return text;
+  }
+
+  function pushUnique(parts, text) {
+    text = String(text || "").replace(/\s+/g, " ").trim();
+    if (!text || parts.indexOf(text) !== -1) return;
+    parts.push(text);
+  }
+
   function description(field) {
     var parts = [];
-    if (field.nameFromPlaceholder || field.labelSource === "placeholder") {
-      parts.push("名称来自占位符");
-    } else if (field.labelSource === "form-item+placeholder") {
-      parts.push("名称来自表单项标签，并用占位符区分同组控件");
+    if (field.constraints && field.constraints.multiple && field.kind !== "select") {
+      pushUnique(parts, "可多选");
     }
-    if (cAutocomplete(field)) parts.push("自动填充 " + field.constraints.autocomplete);
-    if (field.constraints && field.constraints.multiple && field.kind !== "select") parts.push("可多选");
 
     if (field.options && field.options.length) {
-      parts.push("选项：" + joinOptions(field.options, field.optionsOmitted));
-      if (field.optionsPossiblyIncomplete) parts.push("选项列表可能为虚拟滚动，当前只列出已渲染项");
+      pushUnique(parts, "选项：" + joinOptions(field.options, field.optionsOmitted));
+      if (field.optionsPossiblyIncomplete) pushUnique(parts, "只列出页面上已经显示的选项");
     } else if (field.optionSource === "remote" || field.remoteSelect) {
-      if (field.optionSourceUrl) parts.push("接口：" + field.optionSourceUrl);
-      parts.push("选项尚未加载");
+      if (field.optionSourceUrl) pushUnique(parts, "接口：" + field.optionSourceUrl);
+      pushUnique(parts, "选项尚未加载");
     } else if (field.optionSource === "static" || field.staticOptionsPending) {
-      parts.push("选项当前未展开");
+      pushUnique(parts, "选项当前未展开");
     } else if (field.optionsNotRendered) {
-      parts.push("选项当前未渲染");
+      pushUnique(parts, "页面上还没有选项");
     } else if (field.optionsOmitted) {
-      parts.push("选项过多，有 " + field.optionsOmitted + " 项没有列全");
+      pushUnique(parts, "选项过多，有 " + field.optionsOmitted + " 项没有列全");
     }
 
     if (field.suggestions && field.suggestions.length) {
-      parts.push("建议值（不是强制选项）：" + field.suggestions.map(function (item) {
+      pushUnique(parts, "可参考：" + field.suggestions.map(function (item) {
         return item.label || item.value;
       }).join("、"));
     }
     (field.help || []).forEach(function (item) {
-      if (item.source === "名称来源" || item.source === "可见性" || item.source === "选项") return;
-      parts.push("提示（" + item.source + "）：" + item.text);
+      pushUnique(parts, plainHelpText(field, item));
     });
-    if (field.disabled) parts.push("已禁用");
-    if (field.readOnly) parts.push("只读");
-    if (field.hidden || field.unrendered || field.inInactivePanel) {
-      var reason = field.hiddenReason || "页面上不可见";
-      if (field.inInactivePanel && reason.indexOf("未激活") === -1) {
-        parts.push("当前在未激活页签/折叠面板中");
-      }
-      parts.push("当前隐藏，可能为条件显示；" + reason + "。值未读取");
+    if (field.disabled) pushUnique(parts, "已禁用");
+    if (field.readOnly) pushUnique(parts, "只读");
+    if (field.inInactivePanel) {
+      pushUnique(parts, "当前在未打开的页签或折叠里");
+    } else if (field.hidden || field.unrendered) {
+      pushUnique(parts, "当前隐藏，可能为条件显示");
     }
-    if (field.ariaHidden && !field.hidden) parts.push("对辅助技术隐藏");
-    if ((field.labelSuggestsRequired || field.requiredMarkNote) && !hasHtmlRequired(field)) {
-      parts.push(field.requiredMarkNote || "页面上有必填标记，但没有 required 或 aria-required");
-    }
-    if (field.custom && field.kind !== "schema") parts.push("非原生控件，页面上没有 HTML 校验属性");
     return parts.join("；");
-  }
-
-  function cAutocomplete(field) {
-    return field.constraints && field.constraints.autocomplete;
   }
 
   function formTitle(form) {
