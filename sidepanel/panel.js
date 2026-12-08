@@ -1326,11 +1326,22 @@
         throw empty;
       }
       var plan = planFormShots(pack, { maxShots: 8 });
+      var frameNotes = (pack.frames || []).map(function (frame, index) {
+        var inner = frame.inner || {};
+        var scrollable = (inner.scrollHeight || 0) > (inner.clientHeight || 0) + 2;
+        return "iframe " + (index + 1) + "（" + (frame.path || []).join("/") + "）：可见 " +
+          Math.round(inner.clientHeight || 0) + "px，内容 " + Math.round(inner.scrollHeight || 0) + "px" +
+          (scrollable ? "，会滚动" : "，不滚动");
+      });
+      pack.notes = (pack.notes || []).concat([
+        "扩展版本 " + (chrome.runtime.getManifest ? chrome.runtime.getManifest().version : "未知") + "。",
+        "长图计划 " + plan.shots.length + " 屏。"
+      ]).concat(frameNotes);
       if (!pack.box || !plan.shots.length) {
         return { plan: plan, images: [], shotNote: "表单区域当前没有可见高度，包里只有 HTML。" };
       }
       savedFrames = (pack.frames || []).map(function (frame) {
-        return { index: frame.index, y: (frame.inner && frame.inner.scrollTop) || 0 };
+        return { path: frame.path, y: (frame.inner && frame.inner.scrollTop) || 0 };
       });
       return runInPage(tab.id, [], scrollPageTo, [{ x: plan.shots[0].scrollX, y: pack.viewport.scrollY }]).then(function (prev) {
         savedScroll = prev || { x: pack.viewport.scrollX, y: pack.viewport.scrollY };
@@ -1340,8 +1351,8 @@
           chain = chain.then(function () {
             return runInPage(tab.id, [], scrollPageTo, [{ x: shot.scrollX, y: shot.scrollY }]);
           }).then(function () {
-            if (shot.frameIndex == null) return null;
-            return runInPage(tab.id, [], scrollFormFrame, [{ index: shot.frameIndex, y: shot.frameScroll }]);
+            if (!shot.framePath) return null;
+            return runInPage(tab.id, [], scrollFormFrame, [{ path: shot.framePath, y: shot.frameScroll }]);
           }).then(function () {
             // 截图接口每秒最多两次，间隔太短会直接报配额错误。
             return waitMs(550);

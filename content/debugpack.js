@@ -181,11 +181,13 @@ function captureDebugDom(rootDocument) {
 
   // 和 extractFormFields 一样：主文档、同源 iframe（含 srcdoc）里的表单都要导出。
   function collectDocs(top) {
-    var list = [{ doc: top, frame: null }];
+    var list = [{ doc: top, frame: null, path: [] }];
     var blocked = 0;
-    function visit(root, depth) {
+    function visit(root, depth, path) {
       if (depth >= 3 || !root.querySelectorAll) return;
-      Array.prototype.forEach.call(root.querySelectorAll("iframe, frame"), function (frame) {
+      var frames = root.querySelectorAll("iframe, frame");
+      Array.prototype.forEach.call(frames, function (frame, index) {
+        var childPath = path.concat(index);
         var child = null;
         try { child = frame.contentDocument; } catch (err) { child = null; }
         var srcdoc = "";
@@ -195,25 +197,27 @@ function captureDebugDom(rootDocument) {
           hasControls = !!(child && child.querySelector &&
             child.querySelector("input, textarea, select, [contenteditable='true']"));
         } catch (err) { hasControls = false; }
-        // 有文档但里面还没渲染控件时，退回解析 srcdoc 本身。
-        if (child && child.body && (hasControls || !srcdoc)) {
-          list.push({ doc: child, frame: frame });
-          visit(child, depth + 1);
-          return;
-        }
-        if (srcdoc && typeof DOMParser !== "undefined") {
+        // 文档里还没有渲染控件、但 srcdoc 本身带控件时，退回解析 srcdoc。
+        if (!hasControls && srcdoc && typeof DOMParser !== "undefined") {
           try {
             var parsed = new DOMParser().parseFromString(srcdoc, "text/html");
-            if (parsed && parsed.body) {
-              list.push({ doc: parsed, frame: frame, synthetic: true });
+            if (parsed && parsed.body &&
+                parsed.querySelector("input, textarea, select, [contenteditable='true']")) {
+              list.push({ doc: parsed, frame: frame, path: childPath, synthetic: true });
               return;
             }
           } catch (err) {}
         }
+        // 有文档就继续往下走，里面的嵌套框架还可能有表单。
+        if (child && child.body) {
+          list.push({ doc: child, frame: frame, path: childPath });
+          visit(child, depth + 1, childPath);
+          return;
+        }
         blocked += 1;
       });
     }
-    visit(top, 0);
+    visit(top, 0, []);
     return { docs: list, blocked: blocked };
   }
 
@@ -346,7 +350,13 @@ function captureDebugDom(rootDocument) {
       if (!host) host = el.parentElement || el;
       if (seeds.indexOf(host) === -1) seeds.push(host);
     });
-    groups.push({ doc: item.doc, frame: item.frame, regions: dedupeRegions(seeds) });
+    groups.push({
+      doc: item.doc,
+      frame: item.frame,
+      path: item.path || [],
+      synthetic: !!item.synthetic,
+      regions: dedupeRegions(seeds)
+    });
   });
 
   if (!groups.length) {
@@ -364,7 +374,7 @@ function captureDebugDom(rootDocument) {
     "同源 iframe 的内部结构已包含在这份 HTML 里；跨域 iframe 和封闭 Shadow DOM 读不到。"
   ];
   if (scanned.blocked) notes.push("有 " + scanned.blocked + " 个跨域 iframe 读不到，未包含在 HTML 里。");
-  if (usedFrame) notes.push("表单在 iframe 内：HTML 含其内部结构，但长图只能覆盖外层当前可见的那一块。");
+  if (usedFrame) notes.push("表单在 iframe 内：HTML 含其内部结构，长图会滚动框架内部再分段（最多 8 屏）。");
 
   var htmlBudget = MAX_HTML;
   var regionIndex = 0;
@@ -421,20 +431,20 @@ function captureDebugDom(rootDocument) {
   });
 
   // iframe 里的表单没法靠窗口滚动展开，长图要单独滚框架内部的内容。
-  var frameEls = doc.querySelectorAll("iframe, frame");
+  // 用「框架下标路径」记住位置，嵌套框架也能滚。
   var framesInfo = [];
   groups.forEach(function (group) {
-    if (!group.frame) return;
-    if (group.frame.ownerDocument !== doc) return;
-    var index = Array.prototype.indexOf.call(frameEls, group.frame);
-    if (index < 0) return;
-    if (framesInfo.some(function (item) { return item.index === index; })) return;
+    if (!group.frame || !group.path || !group.path.length) return;
+    if (group.synthetic) return;
+    var key = group.path.join("-");
+    if (framesInfo.some(function (item) { return item.key === key; })) return;
     var frameRect = frameBox(group.frame);
     if (!frameRect) return;
     var scroller = null;
     try { scroller = findFormScroller(group.doc); } catch (err) { scroller = null; }
     framesInfo.push({
-      index: index,
+      key: key,
+      path: group.path.slice(),
       box: {
         top: frameRect.top,
         left: frameRect.left,
@@ -537,26 +547,34 @@ function findFormScroller(target) {
 
 /**
  * 长图分段时滚动 iframe 自己的内容。
+ * path 是「框架下标路径」，嵌套框架按 [0, 2] 这样走。
  * 顶层文档的窗口滚动由侧栏的 scrollPageTo 负责，这里只管框架内部。
  */
 function scrollFormFrame(pos) {
-  var frames = document.querySelectorAll("iframe, frame");
-  var frame = frames[pos && pos.index];
+  var path = (pos && pos.path) || [];
+  var doc = document;
+  var frame = null;
+  for (var i = 0; i < path.length; i += 1) {
+    var frames = doc.querySelectorAll("iframe, frame");
+    frame = frames[path[i]];
+    if (!frame) return null;
+    var next = null;
+    try { next = frame.contentDocument; } catch (err) { next = null; }
+    if (!next || !next.body) return null;
+    doc = next;
+  }
   if (!frame) return null;
-  var doc = null;
-  try { doc = frame.contentDocument; } catch (err) { doc = null; }
-  if (!doc || !doc.body) return null;
   var scroller = findFormScroller(doc);
   if (!scroller) return null;
   var prev = scroller.scrollTop || 0;
   scroller.scrollTop = (pos && pos.y) || 0;
-  return { index: pos.index, prev: prev, applied: scroller.scrollTop || 0 };
+  return { path: path, prev: prev, applied: scroller.scrollTop || 0 };
 }
 
 /** 截完把 iframe 滚回原位，不改动用户看到的位置。 */
 function restoreFormFrames(list) {
   (list || []).forEach(function (item) {
-    scrollFormFrame({ index: item && item.index, y: (item && item.y) || 0 });
+    scrollFormFrame({ path: (item && item.path) || [], y: (item && item.y) || 0 });
   });
 }
 
@@ -653,7 +671,7 @@ function planFrameShots(frame, vp, budget) {
     shots.push({
       scrollX: scrollX,
       scrollY: scrollY,
-      frameIndex: frame.index,
+      framePath: frame.path,
       frameScroll: scroll,
       sliceTop: box.top + (start - scroll),
       sliceBottom: box.top + (end - scroll),

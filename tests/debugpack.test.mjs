@@ -91,14 +91,14 @@ const framePlan = sampleWin.planFormShots({
   regionsBox: null,
   box: { top: 100, left: 0, width: 600, height: 400 },
   frames: [{
-    index: 0,
+    path: [0],
     box: { top: 100, left: 0, width: 600, height: 400 },
     inner: { scrollHeight: 1300, clientHeight: 400, scrollTop: 0 }
   }],
   viewport: { width: 800, height: 700, pageWidth: 800, pageHeight: 700, scrollX: 0, scrollY: 0 }
 }, { maxShots: 8 });
 assert.equal(framePlan.shots.length, 4);
-assert.equal(framePlan.shots[0].frameIndex, 0);
+assert.equal(framePlan.shots[0].framePath.join("/"), "0");
 assert.equal(framePlan.shots[0].sliceTop, 100);
 assert.equal(framePlan.shots[0].sliceBottom, 500);
 assert.equal(framePlan.shots[3].frameScroll, 900);
@@ -109,7 +109,7 @@ assert.equal(framePlan.truncated, false);
 const frameBudget = sampleWin.planFormShots({
   regionsBox: null,
   frames: [{
-    index: 1,
+    path: [1],
     box: { top: 0, left: 0, width: 600, height: 400 },
     inner: { scrollHeight: 4000, clientHeight: 400, scrollTop: 0 }
   }],
