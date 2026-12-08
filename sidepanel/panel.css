@@ -292,16 +292,40 @@ body {
 
 .action-row {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 4px;
 }
 
+/* 表单页两处要把三个按钮放一行，按钮做窄一点；侧栏太窄时才换行。 */
+.form-actions,
+.result-actions {
+  gap: 6px;
+}
+
+.form-actions .op-btn,
+.result-actions .op-btn {
+  min-height: 30px;
+  padding: 0 9px 0 7px;
+  font-size: 12px;
+  gap: 4px;
+}
+
+.form-actions .op-icon,
+.result-actions .op-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.action-row + .field-hint {
+  margin-top: 8px;
+}
+
 .export-pack-btn {
   width: auto;
   align-self: flex-start;
-  margin-top: 8px;
+  margin-top: 0;
 }
 
 .export-pack-btn + .field-hint {
