@@ -416,11 +416,12 @@
     titles.appendChild(el("p", "doc-meta", metaBits.join("  ·  ")));
     head.appendChild(titles);
     card.appendChild(head);
+    // 单独占满一行，避免和「下载 Markdown / 清空历史」挤在 nowrap 行里被侧栏裁掉。
+    card.appendChild(opButton("op-btn export-pack-btn", "download", "导出前端", "export-pack"));
     var headActions = el("div", "action-row result-actions");
     if (counts.total) {
       headActions.appendChild(opButton("op-btn", "download", "下载 Markdown", "download"));
     }
-    headActions.appendChild(opButton("op-btn", "download", "导出前端", "export-pack"));
     headActions.appendChild(opButton("op-btn", "clear", "清空历史", "clear-history"));
     card.appendChild(headActions);
 
