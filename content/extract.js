@@ -96,6 +96,79 @@ function extractFormFields() {
     "[class*='hint']",
     "[class*='Help']"
   ].join(", ");
+  // 单选/多选组外壳。没有共同 name 时也靠这些节点把「是 / 否」收成一行。
+  var CHOICE_GROUP_SELECTOR = [
+    "[role='radiogroup']",
+    ".el-radio-group",
+    ".el-checkbox-group",
+    ".ant-radio-group",
+    ".ant-checkbox-group",
+    ".n-radio-group",
+    ".n-checkbox-group",
+    ".arco-radio-group",
+    ".arco-checkbox-group",
+    ".van-radio-group",
+    ".van-checkbox-group",
+    ".ivu-radio-group",
+    ".ivu-checkbox-group"
+  ].join(", ");
+  // 下拉 / 级联 / 日期面板里的 input 是选项或列筛选，不是又一个字段。
+  var OPTION_POPUP_SELECTOR = [
+    ".el-select-dropdown",
+    ".el-cascader__dropdown",
+    ".el-cascader-panel",
+    ".el-cascader-menu",
+    ".el-picker-panel",
+    ".el-time-panel",
+    ".el-autocomplete-suggestion",
+    ".ant-select-dropdown",
+    ".ant-cascader-dropdown",
+    ".ant-cascader-menus",
+    ".ant-picker-dropdown",
+    ".n-cascader-menu",
+    ".n-base-select-menu",
+    ".arco-select-popup",
+    ".arco-cascader-panel",
+    ".ivu-select-dropdown",
+    ".ivu-cascader-menu"
+  ].join(", ");
+  // 区块标题。只认页面上真有的标题节点，不拿字段标签凑。
+  var SECTION_TITLE_SELECTOR = [
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "legend",
+    ".el-divider__text",
+    ".el-card__header",
+    ".el-collapse-item__header",
+    ".el-collapse-item__title",
+    ".el-descriptions__title",
+    ".el-tabs__item",
+    ".ant-card-head-title",
+    ".ant-collapse-header",
+    ".ant-collapse-header-text",
+    ".ant-pro-card-title",
+    ".ant-descriptions-title",
+    ".ant-tabs-tab",
+    ".n-card-header__main",
+    ".n-card-header",
+    ".n-collapse-item__header-main",
+    ".arco-card-header-title",
+    ".arco-card-header",
+    ".arco-collapse-item-header-title",
+    ".ivu-card-head",
+    ".section-title",
+    ".form-title",
+    ".form-block-title",
+    ".form-group-title",
+    ".block-title",
+    ".card-title",
+    ".panel-title",
+    ".group-title",
+    ".module-title",
+    ".header-title",
+    "[class*='section-title']",
+    "[class*='block-title']",
+    "[class*='group-title']"
+  ].join(", ");
 
   var notes = [
     "只读取 DOM 中的标签、属性和附近提示。",
@@ -446,7 +519,7 @@ function extractFormFields() {
     if (!host || !host.querySelectorAll) return [];
     var list = [];
     Array.prototype.forEach.call(host.querySelectorAll(NATIVE_SELECTOR), function (node) {
-      if (isIgnored(node) || insideNativeControl(node)) return;
+      if (isIgnored(node) || insideNativeControl(node) || isOptionPopupControl(node)) return;
       var type = (node.getAttribute("type") || "text").toLowerCase();
       if (type === "hidden") return;
       // 完全透明且禁用的绑定 select/input 不当成并列表面控件。
@@ -482,6 +555,8 @@ function extractFormFields() {
 
     function add(el) {
       if (!el || seen.has(el) || isIgnored(el) || insideNativeControl(el)) return;
+      // 面板里的勾选框 / 搜索框不是表单项，避免级联被拆成多行。
+      if (isOptionPopupControl(el)) return;
 
       // 原生控件若包在可见组件外壳里，且外壳不是多输入范围控件，改收外壳。
       if (isNativeControl(el)) {
@@ -818,6 +893,8 @@ function extractFormFields() {
     var count = 0;
     Array.prototype.forEach.call(controls, function (item) {
       if (item === el || el.contains(item) || (item.contains && item.contains(el))) return;
+      // 下拉/级联面板里的勾选框不是并列字段，不能拿来改写字段名。
+      if (isOptionPopupControl(item)) return;
       count += 1;
     });
     return count;
@@ -2131,7 +2208,9 @@ function extractFormFields() {
   }
 
   function cleanSectionTitle(text) {
-    text = clip(plainText(text), 40);
+    // 调用方有时传入标题节点，有时传入已经取出的字符串。
+    if (text && typeof text === "object" && text.nodeType) text = plainText(text);
+    text = clip(text, 40);
     if (!text) return "";
     // 去掉折叠箭头、多余空白；不要把整段说明当标题。
     text = String(text).replace(/\s+/g, " ").trim();
@@ -2141,71 +2220,284 @@ function extractFormFields() {
     }
     if (text.length < 2 || text.length > 24) return "";
     if (/^(表单|form|fieldset|card|section)$/i.test(text)) return "";
+    if (/^(提交|保存|取消|重置|查询|搜索|删除|编辑|新增|添加|确定|关闭|返回|下一步|上一步|展开|收起|更多|选填|必填|可选|必选)$/.test(text)) return "";
+    if (/^(请选择|请输入|请填写|例如|提示)/.test(text)) return "";
+    if (/^[*\s＊·•.。,，、]+$/.test(text)) return "";
+    if (isWidgetTypeName(text)) return "";
     return text;
   }
 
-  function headingNear(el) {
-    if (!el || !el.parentElement) return "";
-    var node = el;
-    for (var depth = 0; depth < 6 && node; depth += 1) {
-      var prev = node.previousElementSibling;
-      while (prev) {
-        var tag = String(prev.tagName || "").toLowerCase();
-        // 字段 label 不是区块标题
-        if (tag === "label" || (prev.matches && prev.matches(".el-form-item__label, .ant-form-item-label, .form-item-label"))) {
-          prev = prev.previousElementSibling;
-          continue;
-        }
-        if (/^h[1-6]$/.test(tag)) {
-          var ht = cleanSectionTitle(prev);
-          if (ht) return ht;
-        }
-        if (prev.matches && prev.matches(".section-title, .form-title, .form-block-title, .block-title, .card-title, .panel-title, .el-divider__text")) {
-          var mt = cleanSectionTitle(prev);
-          if (mt) return mt;
-        }
-        prev = prev.previousElementSibling;
+  function isOptionPopupControl(el) {
+    if (!el || !el.closest) return false;
+    var role = ((el.getAttribute && el.getAttribute("role")) || "").toLowerCase();
+    // 触发器本身可能套在弹层结构外，不能因为子孙面板被丢掉。
+    if (role === "combobox" || role === "searchbox") return false;
+    try {
+      return !!el.closest(OPTION_POPUP_SELECTOR);
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function hasFieldControl(node) {
+    if (!node || !node.querySelector) return false;
+    try {
+      return !!node.querySelector("input, textarea, select, [role='combobox'], [role='radio'], [role='checkbox'], .el-form-item, .ant-form-item, .el-select, .el-cascader, .el-radio-group, .el-checkbox-group");
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function isFieldSurface(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (isNativeControl(node) || isWidgetHost(node) || isFieldControl(node)) return true;
+    try {
+      if (node.matches && node.matches(".el-form-item__content, .ant-form-item-control, .ant-form-item-control-input, .el-input, .ant-input, .n-input")) return true;
+    } catch (err) {}
+    return false;
+  }
+
+  /**
+   * 从一个兄弟节点读区块标题。
+   * skipPlainText：紧挨控件的纯文本通常是字段名（昵称），不是「基本信息」这种区块名。
+   */
+  function titleFromNode(node, skipPlainText) {
+    if (!node || node.nodeType !== 1) return "";
+    var tag = String(node.tagName || "").toLowerCase();
+    if (tag === "label" || tag === "button" || tag === "a" || tag === "option" || tag === "script" || tag === "style") return "";
+    if (isFormItemNode(node) || isNativeControl(node) || isWidgetHost(node)) return "";
+    try {
+      if (node.matches && node.matches(".el-form-item__label, .el-form-item__content, .ant-form-item-label, .ant-form-item-control, .form-item-label, " + HINT_SELECTOR)) return "";
+    } catch (err) {}
+
+    var known = null;
+    try {
+      if (node.matches && node.matches(SECTION_TITLE_SELECTOR)) known = node;
+      else if (!hasFieldControl(node) && node.querySelector) known = node.querySelector(SECTION_TITLE_SELECTOR);
+    } catch (err) { known = null; }
+    if (known) {
+      // 标题节点如果落在表单项里面，那是字段标签，不是区块。
+      var insideItem = false;
+      try {
+        insideItem = !!(known.closest && known.closest(".el-form-item, .ant-form-item, .n-form-item, .arco-form-item, .ivu-form-item, .form-item, .form-group"));
+      } catch (err) { insideItem = false; }
+      if (!insideItem || known === node) {
+        var knownText = cleanSectionTitle(known);
+        if (knownText) return knownText;
       }
-      node = node.parentElement;
-      if (node && (node.matches && node.matches("form, body, [role='dialog'], .el-dialog, .el-drawer, .el-form-item, .ant-form-item"))) break;
+    }
+
+    if (skipPlainText || hasFieldControl(node)) return "";
+    // span / small 上的短文案多半是字段名或提示，不是区块标题。
+    if (/^(span|small|em|strong|b|i|font|abbr|cite|mark|sup|sub|u|s)$/.test(tag)) return "";
+    var plain = cleanSectionTitle(node);
+    if (!plain || /[，,。！？；;]/.test(plain)) return "";
+    return plain;
+  }
+
+  function tabTitleOf(node) {
+    if (!node || !node.getAttribute) return "";
+    var cls = classBlob(node).toLowerCase();
+    var role = (node.getAttribute("role") || "").toLowerCase();
+    var isPane = role === "tabpanel" || /el-tab-pane|ant-tabs-tabpane|n-tab-pane|arco-tab-pane|ivu-tabs-tabpane|tab-pane/.test(cls);
+    if (!isPane) return "";
+    var labelled = textFromIds(ownerDocument(node), node.getAttribute("aria-labelledby"));
+    var title = cleanSectionTitle(labelled);
+    if (title) return title;
+    var id = node.id || "";
+    if (id && node.ownerDocument && node.ownerDocument.querySelector) {
+      var tab = null;
+      try { tab = node.ownerDocument.querySelector("[aria-controls='" + cssEscape(id) + "']"); } catch (err) { tab = null; }
+      title = cleanSectionTitle(tab);
+      if (title) return title;
     }
     return "";
+  }
+
+  // 表单 / 卡片外面紧挨着的标题。遇到说明段落就停，避免把页面 h1 套到每个字段上。
+  function adjacentSectionTitle(block) {
+    if (!block) return "";
+    var prev = block.previousElementSibling;
+    var guard = 0;
+    while (prev && guard < 4) {
+      var title = titleFromNode(prev, false);
+      if (title) return title;
+      var text = plainText(prev);
+      var prevTag = String(prev.tagName || "").toLowerCase();
+      if (text.length > 24 || prevTag === "form" || prevTag === "p" || prevTag === "table" || hasFieldControl(prev)) return "";
+      prev = prev.previousElementSibling;
+      guard += 1;
+    }
+    return "";
+  }
+
+  function walkSectionTitle(el) {
+    var node = el;
+    var depth = 0;
+    while (node && depth < 14) {
+      var tabTitle = tabTitleOf(node);
+      if (tabTitle) return tabTitle;
+
+      var skipPlain = isFieldSurface(node);
+      var prev = node.previousElementSibling;
+      var guard = 0;
+      while (prev && guard < 40) {
+        var title = titleFromNode(prev, skipPlain);
+        if (title) return title;
+        var prevTag = String(prev.tagName || "").toLowerCase();
+        var prevText = plainText(prev);
+        // 长说明、引用段落后面才是页面大标题，不要翻过去。
+        // 表单项要跳过，标题常常在连续字段的前面。
+        if ((prevTag === "p" || prevTag === "blockquote") && prevText.length > 24) break;
+        if (!hasFieldControl(prev) && !isFormItemNode(prev) && prevText.length > 40 && prevTag !== "div" && prevTag !== "section" && prevTag !== "header") break;
+        prev = prev.previousElementSibling;
+        guard += 1;
+      }
+
+      var parent = node.parentElement;
+      if (!parent) break;
+      var parentTag = String(parent.tagName || "").toLowerCase();
+      if (parentTag === "body" || parentTag === "html") break;
+      try {
+        if (parent.matches && parent.matches("[role='dialog'], .el-dialog, .el-drawer, .ant-modal, .ant-modal-body, .ant-drawer, .ant-drawer-body")) break;
+      } catch (err) {}
+      // 表单边界内没找到时，只看表单紧邻的前一个标题。
+      if (parentTag === "form") return adjacentSectionTitle(parent);
+      try {
+        if (parent.matches && parent.matches(".el-form, .ant-form, .n-form, .arco-form, .ivu-form")) return adjacentSectionTitle(parent);
+      } catch (err) {}
+      node = parent;
+      depth += 1;
+    }
+    return "";
+  }
+
+  function containerHeaderTitle(el) {
+    if (!el || !el.closest) return "";
+    var card = null;
+    try {
+      card = el.closest(".el-card, .ant-card, .ant-pro-card, .n-card, .arco-card, .ivu-card, .box-card, .el-collapse-item, .ant-collapse-item, .el-step, .ant-steps-item, .el-descriptions, .ant-descriptions, .form-section, .form-block, .section-card");
+    } catch (err) { card = null; }
+    if (!card) return "";
+    var header = null;
+    try {
+      header = card.querySelector(".el-card__header, .ant-card-head-title, .ant-pro-card-title, .n-card-header, .arco-card-header, .ivu-card-head, .card-header, .el-collapse-item__header, .el-collapse-item__title, .ant-collapse-header, .ant-collapse-header-text, .el-step__title, .ant-steps-item-title, .el-descriptions__title, .ant-descriptions-title, .section-title, .form-block-title, .block-title, .card-title, .panel-title");
+    } catch (err) { header = null; }
+    return cleanSectionTitle(header);
   }
 
   function legendOf(el) {
     var fieldset = el.closest ? el.closest("fieldset") : null;
     if (fieldset) {
-      var legend = fieldset.querySelector(":scope > legend") || fieldset.querySelector("legend");
+      var legend = null;
+      try { legend = fieldset.querySelector(":scope > legend") || fieldset.querySelector("legend"); } catch (err) { legend = fieldset.querySelector("legend"); }
       var legendText = cleanSectionTitle(legend);
       if (legendText) return legendText;
     }
 
-    // 页面上已有的卡片/折叠/步骤分区标题，不编造。
-    var card = el.closest ? el.closest(".el-card, .ant-card, .n-card, .arco-card, .box-card, .el-collapse-item, .ant-collapse-item, .el-step, .ant-steps-item, .form-section, .form-block, .section-card") : null;
-    if (card) {
-      var header = null;
-      try {
-        header = card.querySelector(".el-card__header, .ant-card-head-title, .n-card-header, .arco-card-header, .card-header, .el-collapse-item__header, .ant-collapse-header, .el-step__title, .ant-steps-item-title, .section-title, .form-block-title, .block-title, .card-title, .panel-title");
-      } catch (err) { header = null; }
-      var headerText = cleanSectionTitle(header);
-      if (headerText) return headerText;
-      // collapse title 可能在 header 内的 title 节点
-      try {
-        var collapseTitle = card.querySelector(".el-collapse-item__title, .ant-collapse-header-text");
-        headerText = cleanSectionTitle(collapseTitle);
-        if (headerText) return headerText;
-      } catch (err2) {}
-    }
+    // 先找离字段最近的分割线 / 小标题 / 页签，再退回卡片头。没有依据就留空。
+    var walked = walkSectionTitle(el);
+    if (walked) return walked;
+    return containerHeaderTitle(el);
+  }
 
-    var near = headingNear(el);
-    if (near) return near;
+  function explicitChoiceRoot(el) {
+    if (!el || !el.closest) return null;
+    try { return el.closest(CHOICE_GROUP_SELECTOR); } catch (err) { return null; }
+  }
+
+  function choiceControlType(el) {
+    if (!el || el.nodeType !== 1 || isOptionPopupControl(el)) return "";
+    var selfAndParent = classBlob(el) + " " + classBlob(el.parentElement);
+    if (/el-switch|ant-switch|n-switch|arco-switch|van-switch/.test(selfAndParent)) return "";
+    var host = null;
+    try { host = widgetHostOf(el); } catch (err) { host = null; }
+    if (host && /switch/i.test(classBlob(host))) return "";
+    var type = (el.getAttribute("type") || "").toLowerCase();
+    var role = (el.getAttribute("role") || "").toLowerCase();
+    if ((el.tagName === "INPUT" && type === "radio") || role === "radio") return "radio";
+    if ((el.tagName === "INPUT" && type === "checkbox") || role === "checkbox") return "checkbox";
     return "";
+  }
+
+  function countChoice(root, ctype) {
+    if (!root || !root.querySelectorAll || !ctype) return 0;
+    var nodes = [];
+    try { nodes = root.querySelectorAll("input, [role='radio'], [role='checkbox']"); } catch (err) { return 0; }
+    var count = 0;
+    Array.prototype.forEach.call(nodes, function (node) {
+      if (choiceControlType(node) === ctype) count += 1;
+    });
+    return count;
+  }
+
+  function formItemChoiceRoot(el, ctype) {
+    var ctx = null;
+    try { ctx = formItemContext(el); } catch (err) { ctx = null; }
+    if (!ctx || !ctx.item) return null;
+    return countChoice(ctx.item, ctype) >= 2 ? ctx.item : null;
+  }
+
+  // 没有 radio-group / 表单项时，用包住这一组选项的最近父节点（例如 fieldset）。
+  function implicitChoiceRoot(el, ctype) {
+    var node = el && el.parentElement;
+    var hops = 0;
+    while (node && hops < 6) {
+      var tag = String(node.tagName || "").toUpperCase();
+      if (tag === "FORM" || tag === "BODY" || tag === "HTML") return null;
+      if (isFormItemNode(node)) return null;
+      var count = countChoice(node, ctype);
+      var stray = 0;
+      var formItems = 0;
+      try {
+        Array.prototype.forEach.call(node.querySelectorAll("label, .el-form-item__label, .ant-form-item-label"), function (lab) {
+          if (!lab.querySelector("input, [role='radio'], [role='checkbox']")) stray += 1;
+        });
+        formItems = node.querySelectorAll(".el-form-item, .ant-form-item, .n-form-item, .arco-form-item, .ivu-form-item, .van-field, .form-item").length;
+      } catch (err) {}
+      // 中间夹着别的字段名时，不要把两道题并成一组。
+      if (count >= 2 && formItems <= 1 && stray === 0) return node;
+      node = node.parentElement;
+      hops += 1;
+    }
+    return null;
+  }
+
+  function choiceOptionLabel(el, field) {
+    if (!el) return (field && field.label) || "（无标签）";
+    if (!isNativeControl(el)) {
+      var own = normalize(plainText(el));
+      if (own && own.length <= 40 && !isWidgetTypeName(own)) return clip(own, 80);
+    }
+    var labels = [];
+    try { labels = labelElements(el); } catch (err) { labels = []; }
+    var i;
+    for (i = 0; i < labels.length; i += 1) {
+      if (labels[i].contains && labels[i].contains(el)) {
+        var wrapped = normalize(plainText(labels[i]));
+        if (wrapped && !isWidgetTypeName(wrapped)) return clip(wrapped, 80);
+      }
+    }
+    var ctxLabel = "";
+    try {
+      var ctx = formItemContext(el);
+      ctxLabel = ctx && ctx.label ? normalize(ctx.label) : "";
+    } catch (err) { ctxLabel = ""; }
+    var fieldLabel = normalize((field && field.label) || "");
+    if (ctxLabel && fieldLabel === ctxLabel) {
+      var value = controlValue(el);
+      if (value && value !== "on") return clip(value, 80);
+    }
+    return (field && (field.label || field.placeholder)) || controlValue(el) || "（无标签）";
   }
 
   function groupLabel(members) {
     var first = members[0];
     var doc = ownerDocument(first);
-    var parent = first.closest ? first.closest("[role='radiogroup'], [role='group'], .el-radio-group, .ant-radio-group, .el-checkbox-group, .ant-checkbox-group") : null;
+    var parent = explicitChoiceRoot(first);
+    if (!parent && first.closest) {
+      try { parent = first.closest("[role='group']"); } catch (err) { parent = null; }
+    }
     if (parent && members.every(function (item) { return parent.contains(item); })) {
       var fromIds = sanitizeFieldTitle(textFromIds(doc, parent.getAttribute("aria-labelledby")));
       if (fromIds) return { text: fromIds, source: "aria-labelledby" };
@@ -2228,15 +2520,19 @@ function extractFormFields() {
       }
     }
 
-    var legends = members.map(legendOf).map(sanitizeFieldTitle).filter(Boolean);
-    var unique = legends.filter(function (item, index) { return legends.indexOf(item) === index; });
-    if (unique.length === 1) return { text: unique[0], source: "legend" };
-
-    // 单个 option 的中文标签不是组名；但表单项标签优先
+    // 表单项标签才是组名。区块标题（基本信息）不能拿来当字段名。
     var formItem2 = formItemContext(first);
     if (formItem2 && formItem2.label) {
       var fi2 = sanitizeFieldTitle(formItem2.label);
       if (fi2) return { text: fi2, source: "form-item" };
+    }
+
+    var fieldset = first.closest && first.closest("fieldset");
+    if (fieldset) {
+      var legendNode = null;
+      try { legendNode = fieldset.querySelector(":scope > legend") || fieldset.querySelector("legend"); } catch (err) { legendNode = fieldset.querySelector("legend"); }
+      var legendText = sanitizeFieldTitle(cleanSectionTitle(legendNode));
+      if (legendText) return { text: legendText, source: "legend" };
     }
     return { text: "", source: "none" };
   }
@@ -2687,11 +2983,20 @@ function extractFormFields() {
   // 单选、多选的 value 是控件定义，不是用户在文本框里打的内容。
   // 没写 value 时，HTML 默认提交 "on"。
   function controlValue(el) {
-    if (el.tagName !== "INPUT") return "";
+    if (!el || !el.getAttribute) return "";
+    if (el.tagName !== "INPUT") return el.getAttribute("value") || el.getAttribute("data-value") || "";
     if (el.hasAttribute("value")) return el.getAttribute("value");
     var type = (el.getAttribute("type") || "").toLowerCase();
     if (type === "checkbox" || type === "radio") return "on";
     return "";
+  }
+
+  function choiceChecked(el) {
+    if (!el) return false;
+    if (el.checked) return true;
+    if (el.getAttribute && el.getAttribute("aria-checked") === "true") return true;
+    if (/\bis-checked\b/.test(classBlob(el))) return true;
+    return false;
   }
 
   function mergeHelp(members) {
@@ -2717,9 +3022,9 @@ function extractFormFields() {
       }
       options.push({
         value: controlValue(el),
-        label: field.label || field.placeholder || controlValue(el) || "（无标签）",
+        label: choiceOptionLabel(el, field),
         disabled: field.disabled,
-        checked: !!el.checked,
+        checked: choiceChecked(el) || !!field.checked,
         hidden: field.hidden,
         hiddenReason: field.hiddenReason
       });
@@ -2787,6 +3092,8 @@ function extractFormFields() {
       constraints: {},
       options: options,
       optionsOmitted: omitted,
+      // 选项就写在页面上，值来源是前端固定，不必再等模型猜。
+      optionSource: options.length ? "static" : "",
       suggestions: [],
       custom: false,
       defaultValue: ""
@@ -2794,8 +3101,8 @@ function extractFormFields() {
     var checkedLabels = [];
     members.forEach(function (field, index) {
       var node = elements[index];
-      if ((node && node.checked) || field.checked) {
-        checkedLabels.push(normalize(field.label || field.placeholder || controlValue(node) || ""));
+      if (choiceChecked(node) || field.checked) {
+        checkedLabels.push(normalize(choiceOptionLabel(node, field)));
       }
     });
     checkedLabels = checkedLabels.filter(Boolean);
@@ -2804,15 +3111,69 @@ function extractFormFields() {
   }
 
   function groupFields(raw, elements) {
-    var buckets = new Map();
-    raw.forEach(function (field, index) {
-      var el = elements[index];
-      var type = (el.getAttribute("type") || "").toLowerCase();
-      if (el.tagName === "INPUT" && (type === "radio" || type === "checkbox") && field.name) {
-        var key = formKey(el.form || el.closest && el.closest("form")) + "|" + type + "|" + field.name;
-        if (!buckets.has(key)) buckets.set(key, []);
-        buckets.get(key).push({ field: field, el: el, index: index });
+    var domIds = new WeakMap();
+    var domSerial = 0;
+    function domId(node) {
+      if (!node) return "0";
+      if (!domIds.has(node)) {
+        domSerial += 1;
+        domIds.set(node, String(domSerial));
       }
+      return domIds.get(node);
+    }
+
+    // 先按组容器 / 表单项合并，没有 name 的 Element 单选也能收成一行。
+    var assigned = new Set();
+    var choiceGroups = [];
+    function consumeChoice(rootOf, minLen) {
+      var map = new Map();
+      raw.forEach(function (field, index) {
+        if (assigned.has(index)) return;
+        var el = elements[index];
+        var ctype = choiceControlType(el);
+        if (!ctype) return;
+        var root = rootOf(el, ctype);
+        if (!root) return;
+        var key = ctype + "|" + domId(root);
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push({ field: field, el: el, index: index, ctype: ctype });
+      });
+      map.forEach(function (items) {
+        if (items.length < minLen) return;
+        items.sort(function (a, b) { return a.index - b.index; });
+        items.forEach(function (item) { assigned.add(item.index); });
+        choiceGroups.push({
+          kind: items[0].ctype === "radio" ? "radio-group" : "checkbox-group",
+          items: items
+        });
+      });
+    }
+    consumeChoice(function (el) { return explicitChoiceRoot(el); }, 2);
+    consumeChoice(function (el, ctype) { return formItemChoiceRoot(el, ctype); }, 2);
+    consumeChoice(function (el, ctype) { return implicitChoiceRoot(el, ctype); }, 2);
+
+    var nameMap = new Map();
+    raw.forEach(function (field, index) {
+      if (assigned.has(index) || !field.name) return;
+      var el = elements[index];
+      var ctype = choiceControlType(el);
+      if (!ctype) return;
+      var key = formKey(el.form || (el.closest && el.closest("form"))) + "|" + ctype + "|" + field.name;
+      if (!nameMap.has(key)) nameMap.set(key, []);
+      nameMap.get(key).push({ field: field, el: el, index: index, ctype: ctype });
+    });
+    nameMap.forEach(function (items) {
+      if (items[0].ctype === "checkbox" && items.length < 2) return;
+      items.sort(function (a, b) { return a.index - b.index; });
+      items.forEach(function (item) { assigned.add(item.index); });
+      choiceGroups.push({
+        kind: items[0].ctype === "radio" ? "radio-group" : "checkbox-group",
+        items: items
+      });
+    });
+    var groupAt = new Map();
+    choiceGroups.forEach(function (group) {
+      groupAt.set(group.items[0].index, group);
     });
 
     // OTP / PIN：相邻的单字符输入合成一个字段
@@ -2879,22 +3240,21 @@ function extractFormFields() {
 
     raw.forEach(function (field, index) {
       if (skip.has(index)) return;
-      var el = elements[index];
-      var type = (el.getAttribute("type") || "").toLowerCase();
-      var key = formKey(el.form || (el.closest && el.closest("form"))) + "|" + type + "|" + field.name;
-      var bucket = field.name ? buckets.get(key) : null;
-      var canGroup = bucket && (type === "radio" || (type === "checkbox" && bucket.length > 1));
-      if (!canGroup) {
-        ordered.push({ field: field, el: el, index: index });
+      var group = groupAt.get(index);
+      if (group) {
+        ordered.push({
+          field: makeGroup(
+            group.kind,
+            group.items.map(function (item) { return item.field; }),
+            group.items.map(function (item) { return item.el; })
+          ),
+          el: group.items[0].el,
+          index: index
+        });
         return;
       }
-      if (bucket[0].index !== index) return;
-      bucket.forEach(function (item) { skip.add(item.index); });
-      ordered.push({
-        field: makeGroup(type === "radio" ? "radio-group" : "checkbox-group", bucket.map(function (item) { return item.field; }), bucket.map(function (item) { return item.el; })),
-        el: el,
-        index: index
-      });
+      if (assigned.has(index)) return;
+      ordered.push({ field: field, el: elements[index], index: index });
     });
 
     // 稳定一点：按首次出现顺序
@@ -3097,6 +3457,76 @@ function extractFormFields() {
       if (!drop) kept.push(item);
     });
     preferred = kept;
+
+    // 同一表单项，或同标签 + 同类型 + 同选项签名：只留一条。
+    // 级联外壳、内部输入、以及无 name/id 的重复挂载会撞在这里。
+    function sameFormItem(a, b) {
+      try {
+        var left = formItemContext(a.el);
+        var right = formItemContext(b.el);
+        return !!(left && right && left.item && left.item === right.item);
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function isDuplicateField(a, b) {
+      var fa = a.field;
+      var fb = b.field;
+      if (!fa || !fb || (fa.kind || "") !== (fb.kind || "")) return false;
+      var leftLabel = humanLabelOf(fa);
+      var rightLabel = humanLabelOf(fb);
+      if (!leftLabel || leftLabel !== rightLabel) return false;
+      var leftPlaceholder = normalize(fa.placeholder);
+      var rightPlaceholder = normalize(fb.placeholder);
+      if (leftPlaceholder && rightPlaceholder && leftPlaceholder !== rightPlaceholder) return false;
+      var leftLegend = normalize(fa.legend);
+      var rightLegend = normalize(fb.legend);
+      if (leftLegend && rightLegend && leftLegend !== rightLegend) return false;
+      if (fa.name && fb.name && fa.name !== fb.name) return false;
+      var leftSig = optionSignature(fa);
+      var rightSig = optionSignature(fb);
+      if (leftSig && rightSig && leftSig !== rightSig) return false;
+      var sameSignature = !!(leftSig && leftSig === rightSig);
+      var contained = false;
+      try {
+        contained = !!(a.el && b.el && ((a.el.contains && a.el.contains(b.el)) || (b.el.contains && b.el.contains(a.el))));
+      } catch (err) { contained = false; }
+      return sameSignature || contained || sameFormItem(a, b);
+    }
+
+    function betterDuplicate(a, b) {
+      var preferB = false;
+      if (!!a.field.hidden !== !!b.field.hidden) preferB = !!a.field.hidden;
+      else if ((a.field.options || []).length !== (b.field.options || []).length) {
+        preferB = (b.field.options || []).length > (a.field.options || []).length;
+      } else if (isWidgetHost(a.el) !== isWidgetHost(b.el)) preferB = isWidgetHost(b.el);
+      else preferB = elements.indexOf(b.el) >= 0 && (elements.indexOf(a.el) < 0 || elements.indexOf(b.el) < elements.indexOf(a.el));
+      var winner = preferB ? b : a;
+      var loser = preferB ? a : b;
+      // 可见那条若没读到选项，把重复副本上已经读到的选项补上。
+      if ((winner.field.options || []).length === 0 && (loser.field.options || []).length) {
+        winner.field.options = loser.field.options;
+        winner.field.optionsOmitted = loser.field.optionsOmitted || 0;
+        if (!winner.field.optionSource && loser.field.optionSource) winner.field.optionSource = loser.field.optionSource;
+      }
+      return winner;
+    }
+
+    var deduped = [];
+    preferred.forEach(function (item) {
+      var matchAt = -1;
+      var i;
+      for (i = 0; i < deduped.length; i += 1) {
+        if (isDuplicateField(deduped[i], item)) {
+          matchAt = i;
+          break;
+        }
+      }
+      if (matchAt === -1) deduped.push(item);
+      else deduped[matchAt] = betterDuplicate(deduped[matchAt], item);
+    });
+    preferred = deduped;
 
     preferred.forEach(function (item) {
       // 输出前再清一次组件名标题

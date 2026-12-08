@@ -25,7 +25,8 @@ function captureFilledValues() {
     try {
       var style = window.getComputedStyle(el);
       if (style.display === "none" || style.visibility === "hidden") return true;
-      if (Number(style.opacity) === 0) return true;
+      // 未声明 opacity 时计算值可能是空字符串；只有明确为 0 才算藏起来。
+      if (style.opacity === "0") return true;
       // 明确甩出屏幕的蜜罐；宽高为 0 在部分环境（如无布局引擎）不可靠，不单独当隐藏
       var left = parseFloat(style.left);
       if (style.position === "absolute" && !Number.isNaN(left) && left < -9000) return true;

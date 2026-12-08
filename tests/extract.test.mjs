@@ -994,3 +994,190 @@ assert.equal(attrsRemote.optionSource, "remote");
 assert.equal(attrsRemote.optionSourceUrl, "/api/corp/search");
 
 console.log("extract 1.0.15 remote-placeholder / radio-group / orphan: ok");
+
+// 1.0.21: 区块标题、无 name 的是/否单选、同标签级联去重
+assert.notEqual(name.legend, "示例注册表单", "页面 h1 不是字段区块标题");
+assert.notEqual(nick.legend, "昵称", "字段自己的标签不是区块标题");
+
+const fix21Html = `<!DOCTYPE html><html><body>
+<h1>活动管理</h1>
+<p>这里是一段很长的页面介绍，不应该被当成任何一个字段的区块标题。</p>
+<form class="el-form" id="activity-form">
+  <div class="el-divider el-divider--horizontal"><div class="el-divider__text is-left">基本信息</div></div>
+  <div class="el-form-item is-required">
+    <label class="el-form-item__label">活动名称</label>
+    <div class="el-form-item__content">
+      <input id="act-name" placeholder="请输入活动名称">
+    </div>
+  </div>
+  <div class="el-form-item">
+    <label class="el-form-item__label">是否公开</label>
+    <div class="el-form-item__content">
+      <div class="el-radio-group" role="radiogroup">
+        <label class="el-radio">
+          <span class="el-radio__input"><input class="el-radio__original" type="radio" value="1" style="opacity:0"></span>
+          <span class="el-radio__label">是</span>
+        </label>
+        <label class="el-radio">
+          <span class="el-radio__input"><input class="el-radio__original" type="radio" value="0" style="opacity:0"></span>
+          <span class="el-radio__label">否</span>
+        </label>
+      </div>
+    </div>
+  </div>
+  <div class="el-form-item">
+    <label class="el-form-item__label">是否置顶</label>
+    <div class="el-form-item__content">
+      <label class="el-radio"><input type="radio" value="1">是</label>
+      <label class="el-radio"><input type="radio" value="0">否</label>
+    </div>
+  </div>
+  <div class="el-form-item">
+    <label class="el-form-item__label" id="fee-label">是否收费</label>
+    <div class="el-radio-group" role="radiogroup" aria-labelledby="fee-label">
+      <div role="radio" aria-checked="false">是</div>
+      <div role="radio" aria-checked="true">否</div>
+    </div>
+  </div>
+  <div class="el-form-item">
+    <label class="el-form-item__label">参与方式</label>
+    <div class="el-checkbox-group">
+      <label class="el-checkbox"><input type="checkbox" value="host">主办</label>
+      <label class="el-checkbox"><input type="checkbox" value="run">承办</label>
+    </div>
+  </div>
+  <div class="el-form-item">
+    <label class="el-form-item__label">活动简介</label>
+    <div class="el-form-item__content">
+      <div class="el-cascader">
+        <input class="el-input__inner" readonly placeholder="请选择">
+        <div class="el-cascader-panel" style="display:none">
+          <div class="el-cascader-node" data-value="a">市投发委办</div>
+          <div class="el-cascader-node" data-value="b">市直部门</div>
+          <label class="el-checkbox"><input type="checkbox" value="a">市投发委办</label>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="el-form-item" style="display:none">
+    <label class="el-form-item__label">活动简介</label>
+    <div class="el-form-item__content">
+      <div class="el-cascader">
+        <input class="el-input__inner" readonly placeholder="请选择">
+        <div class="el-cascader-panel" style="display:none">
+          <div class="el-cascader-node" data-value="a">市投发委办</div>
+          <div class="el-cascader-node" data-value="b">市直部门</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="el-form-item" style="display:none">
+    <label class="el-form-item__label">活动简介</label>
+    <div class="el-form-item__content">
+      <div class="el-cascader">
+        <input class="el-input__inner" readonly placeholder="请选择">
+        <div class="el-cascader-panel" style="display:none">
+          <div class="el-cascader-node" data-value="a">市投发委办</div>
+          <div class="el-cascader-node" data-value="b">市直部门</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="el-form-item"><label class="el-form-item__label">备注</label><input id="note-1"></div>
+  <div class="el-form-item"><label class="el-form-item__label">备注</label><input id="note-2"></div>
+</form>
+<div>
+  <div>报名信息</div>
+  <form class="el-form" id="signup-form">
+    <div class="el-form-item">
+      <label class="el-form-item__label">联系人</label>
+      <input id="contact-name">
+    </div>
+  </form>
+</div>
+<div class="el-tabs">
+  <div class="el-tabs__header">
+    <div class="el-tabs__item is-active" id="tab-base" role="tab">基本信息</div>
+  </div>
+  <div class="el-tabs__content">
+    <div class="el-tab-pane" role="tabpanel" aria-labelledby="tab-base">
+      <div class="el-form-item">
+        <label class="el-form-item__label">页签字段</label>
+        <input id="tab-field">
+      </div>
+    </div>
+  </div>
+</div>
+</body></html>`;
+
+const fix21Dom = new JSDOM(fix21Html, {
+  url: "https://example.com/activity",
+  runScripts: "outside-only",
+  pretendToBeVisual: true
+});
+load(fix21Dom, "content/extract.js");
+const fix21Result = fix21Dom.window.extractFormFields();
+const fix21Fields = fieldsOf(fix21Result);
+
+const actName = fix21Fields.find((f) => f.id === "act-name");
+assert.ok(actName, "活动名称应抓到");
+assert.equal(actName.label, "活动名称");
+assert.equal(actName.legend, "基本信息", "分割线标题应作为区块名");
+assert.notEqual(actName.legend, "活动管理");
+
+const openRadios = fix21Fields.filter((f) => f.label === "是否公开" || f.label === "是" || f.label === "否");
+const openGroup = fix21Fields.filter((f) => f.label === "是否公开");
+assert.equal(openGroup.length, 1, "是否公开只应有一行");
+assert.equal(openGroup[0].kind, "radio-group");
+assert.deepEqual([...openGroup[0].options].map((o) => o.label), ["是", "否"]);
+assert.equal(openGroup[0].hidden, false, "内部 input 透明时仍算可见单选");
+assert.equal(openGroup[0].optionSource, "static");
+assert.equal(openRadios.filter((f) => f.label === "是" || f.label === "否").length, 0, "是/否不能各自成为字段名");
+
+const pinGroup = fix21Fields.filter((f) => f.label === "是否置顶");
+assert.equal(pinGroup.length, 1, "同一表单项里的单选要合并");
+assert.equal(pinGroup[0].kind, "radio-group");
+assert.deepEqual([...pinGroup[0].options].map((o) => o.label), ["是", "否"]);
+
+const feeGroup = fix21Fields.filter((f) => f.label === "是否收费");
+assert.equal(feeGroup.length, 1, "role=radio 也要按组收成一行");
+assert.equal(feeGroup[0].kind, "radio-group");
+assert.deepEqual([...feeGroup[0].options].map((o) => o.label), ["是", "否"]);
+
+const joinGroup = fix21Fields.filter((f) => f.label === "参与方式");
+assert.equal(joinGroup.length, 1);
+assert.equal(joinGroup[0].kind, "checkbox-group");
+assert.deepEqual([...joinGroup[0].options].map((o) => o.label), ["主办", "承办"]);
+
+const intro = fix21Fields.filter((f) => f.label === "活动简介");
+assert.equal(intro.length, 1, "同标签同选项的级联只留一行");
+assert.equal(intro[0].kind, "cascader");
+assert.equal(intro[0].hidden, false, "应留下可见的那一份");
+assert.ok(intro[0].options.some((o) => o.label === "市投发委办"));
+assert.ok(intro[0].options.some((o) => o.label === "市直部门"));
+assert.equal(fix21Fields.filter((f) => f.label === "市投发委办").length, 0, "级联面板里的勾选框不是字段");
+
+const notes = fix21Fields.filter((f) => f.id === "note-1" || f.id === "note-2");
+assert.equal(notes.length, 2, "不同行的同名文本框不要被级联去重规则吃掉");
+
+const contact = fix21Fields.find((f) => f.id === "contact-name");
+assert.ok(contact);
+assert.equal(contact.legend, "报名信息", "表单紧邻的短标题应作为区块名");
+assert.notEqual(contact.legend, "活动管理");
+
+const tabField = fix21Fields.find((f) => f.id === "tab-field");
+assert.ok(tabField);
+assert.equal(tabField.legend, "基本信息", "页签名应作为该页签里字段的区块标题");
+
+const tableCtx21 = {};
+vm.createContext(tableCtx21);
+vm.runInContext(fs.readFileSync(path.join(root, "shared/table.js"), "utf8"), tableCtx21);
+const sections21 = tableCtx21.FormTable.sections(fix21Result);
+const basicSection = sections21.find((section) => section.title === "基本信息" && section.rows.some((row) => row.name === "活动名称"));
+assert.ok(basicSection, "侧栏表标题应为基本信息");
+assert.ok(basicSection.rows.some((row) => row.name === "是否公开" && row.type === "单选"));
+assert.equal(basicSection.rows.filter((row) => row.name === "活动简介").length, 1);
+assert.ok(!sections21.some((section) => section.title === "未命名区块"), "有标题依据时不应再出现未命名区块");
+assert.ok(sections21.some((section) => section.title === "报名信息"));
+
+console.log("extract 1.0.21 section / radio-group / cascader dedupe: ok");
