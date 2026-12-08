@@ -1,5 +1,6 @@
 /**
- * 解析模型回复：优先 JSON（含缺口补全），兼容旧的【n】纯「AI理解」格式。
+ * 解析模型回复：优先 JSON（含缺口补全）。
+ * note 字段只为兼容旧回复保留，表格已不再展示「AI理解」列。
  */
 var FormWriteup = (function () {
   function cleanText(value) {

@@ -388,11 +388,6 @@
     persist();
   }
 
-  function remarkFor(index) {
-    if (!state.writeup || !state.writeup.rules) return "";
-    return state.writeup.rules[index] || "";
-  }
-
   function fillFor(index) {
     if (!state.writeup || !state.writeup.fills) return null;
     return state.writeup.fills[index] || null;
@@ -456,7 +451,7 @@
       var thead = el("thead");
       var headRow = el("tr");
       FormTable.HEADERS.forEach(function (header) {
-        headRow.appendChild(el("th", header === "AI理解" ? "col-note" : "", header));
+        headRow.appendChild(el("th", "", header));
       });
       thead.appendChild(headRow);
       table.appendChild(thead);
@@ -472,8 +467,6 @@
         appendAiCell(tr, row.valueSource, !!marks.valueSource, row.valueSource ? "col-source" : "");
         appendAiCell(tr, row.exampleFormat, !!marks.exampleFormat, "");
         appendAiCell(tr, row.description, !!marks.description, "");
-        var noteText = FormTable.noteText(row.note || remarkFor(row.index));
-        appendAiCell(tr, noteText, !!noteText, "col-note");
         tbody.appendChild(tr);
       });
       table.appendChild(tbody);
@@ -810,10 +803,10 @@
       system += "\n\n以下 JSON 是页面抽取结果（已去掉密码等敏感值），是唯一事实来源：\n" + json;
       var messages = [
         { role: "system", content: system },
-        { role: "user", content: "请按 JSON 格式补全缺口：仅填空的名称/值来源/示例格式/字段说明，以及有用的 note（AI理解）。有页面值的列留空字符串。不要编造必填或默认值，不要输出密码。" }
+        { role: "user", content: "请按 JSON 格式补全缺口：仅填空的名称/值来源/示例格式/字段说明。有页面值的列留空字符串。不要编造必填或默认值，不要输出密码。" }
       ];
       var controller = new AbortController();
-      // 对话过程中后台补 AI理解时，不要覆盖聊天用的 abort。
+      // 对话过程中后台补缺口时，不要覆盖聊天用的 abort。
       if (!background) state.abort = controller;
       return FormTool.complete(state.config, messages, controller.signal).then(function (result) {
         applyModelText(result.text || "");
@@ -894,7 +887,7 @@
         renderChatPane();
         scrollChatBottom();
         persist();
-        // AI理解后台写，不挡住对话工具返回
+        // 缺口补全在后台写，不挡住对话工具返回
         if (countFields(extraction).total) {
           fillFormNotes({ background: true }).finally(function () {
             renderFormPane();

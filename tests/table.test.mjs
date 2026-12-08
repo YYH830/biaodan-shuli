@@ -13,7 +13,7 @@ const FormTable = context.FormTable;
 
 assert.equal(
   FormTable.HEADERS.join("|"),
-  ["字段名称", "ID", "字段类型", "是否必填", "默认值", "值来源", "示例 / 格式", "字段说明", "AI理解"].join("|")
+  ["字段名称", "ID", "字段类型", "是否必填", "默认值", "值来源", "示例 / 格式", "字段说明"].join("|")
 );
 
 const extraction = {
@@ -93,21 +93,9 @@ assert.match(md, /## 注册/);
 assert.match(md, /## 性别/);
 assert.match(md, /## 注册 · 当前隐藏 \/ 可能条件显示/);
 assert.match(md, /## 登录/);
-assert.match(md, /\| 字段名称 \| ID \| 字段类型 \| 是否必填 \| 默认值 \| 值来源 \| 示例 \/ 格式 \| 字段说明 \| AI理解 \|/);
-assert.match(md, /可能是真实姓名/);
+assert.match(md, /\| 字段名称 \| ID \| 字段类型 \| 是否必填 \| 默认值 \| 值来源 \| 示例 \/ 格式 \| 字段说明 \|/);
+assert.doesNotMatch(md, /AI理解/);
 assert.doesNotMatch(md, /AI 猜测/);
-assert.equal(FormTable.noteText("AI 猜测：可能是真实姓名，例如张三；还可能是别名"), "可能是真实姓名，例如张三");
-assert.equal(FormTable.noteText(""), "");
-assert.equal(FormTable.noteText("—"), "");
-assert.equal(FormTable.noteText("具体协同的"), "", "半截定语应视为废话并留空");
-assert.equal(FormTable.noteText("我方参与的"), "");
-assert.equal(FormTable.noteText("该单位到场"), "");
-assert.equal(
-  FormTable.noteText("与「协办单位」一起构成到场名单，不要只填主宾"),
-  "与「协办单位」一起构成到场名单，不要只填主宾"
-);
-assert.ok(FormTable.noteText("用于区分本场活动是拜访还是会议，会影响后面的参与人员范围").length > 20);
-assert.doesNotMatch(FormTable.noteText("用于区分本场活动是拜访还是会议，会影响后面的参与人员范围"), /…$/);
 assert.match(md, /格式 a\\\|b/);
 assert.doesNotMatch(md, /必须是/);
 
@@ -257,10 +245,9 @@ const pageExtraction = {
   }]
 };
 const writeup = {
-  rules: { 0: "与参与人员区块联动" },
   fills: {
-    0: { name: "对接类型", valueSource: "调用接口获取", description: "选择本场对接方式", note: "与参与人员区块联动" },
-    1: { name: "不要改地点", valueSource: "调用接口获取", note: "" }
+    0: { name: "对接类型", valueSource: "调用接口获取", description: "选择本场对接方式" },
+    1: { name: "不要改地点", valueSource: "调用接口获取" }
   }
 };
 const aiSections = FormTable.sections(pageExtraction, writeup);
@@ -279,7 +266,7 @@ assert.equal(!!aiSections[0].rows[1].marks.description, false);
 const aiMd = FormTable.markdown(pageExtraction, writeup);
 assert.match(aiMd, /对接类型 〔AI补全〕/);
 assert.match(aiMd, /调用接口获取 〔AI补全〕/);
-assert.match(aiMd, /与参与人员区块联动 〔AI补全〕/);
+assert.doesNotMatch(aiMd, /与参与人员区块联动/);
 assert.doesNotMatch(aiMd, /地点 〔AI补全〕/);
 assert.doesNotMatch(aiMd, /不要改地点/);
 console.log("table AI补全 mark: ok");
@@ -325,3 +312,19 @@ const hiddenNoise = noiseSections[1].rows[0];
 assert.match(hiddenNoise.description, /当前隐藏，可能为条件显示/);
 assert.doesNotMatch(hiddenNoise.description, /display|伪元素|必填标记|值未读取/);
 console.log("table description noise: ok");
+
+// 无标签字段要写明「页面没有给出标签」，不能只留「（无标签）」
+const unlabeledSections = FormTable.sections({
+  forms: [{
+    label: "补充材料",
+    fields: [],
+    hiddenFields: [
+      { id: "WorkFlowType", name: "WorkFlowType", kind: "hidden", type: "hidden", label: "", placeholder: "", hidden: true, options: [], help: [], constraints: {} }
+    ]
+  }]
+});
+assert.equal(unlabeledSections[0].rows[0].name, "（无标签）");
+assert.match(unlabeledSections[0].rows[0].description, /页面没有给出标签/);
+assert.match(unlabeledSections[0].rows[0].description, /当前隐藏/);
+assert.equal(FormTable.HEADERS.length, 8);
+console.log("table unlabeled hidden field: ok");

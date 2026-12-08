@@ -1502,7 +1502,9 @@ function extractFormFields() {
         if (index > 0) {
           var prev = cells[index - 1];
           var prevText = plainText(prev);
-          if ((prev.tagName === "TH" || /label|name|title/i.test(classBlob(prev)) || prevText.length <= 20) && looksLikeLabelText(prevText)) {
+          // 表格里的纯数字多半是序号，不是字段名。
+          if (/^\d+$/.test(prevText.trim())) prevText = "";
+          if (prevText && (prev.tagName === "TH" || /label|name|title/i.test(classBlob(prev)) || prevText.length <= 20) && looksLikeLabelText(prevText)) {
             return { text: prevText, source: "table", elements: [prev] };
           }
         }

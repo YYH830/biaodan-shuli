@@ -484,7 +484,7 @@ body {
   white-space: nowrap;
 }
 
-.rule-table tbody tr:nth-child(even) td:not(.col-note) {
+.rule-table tbody tr:nth-child(even) td {
   background: color-mix(in srgb, var(--accent-soft) 45%, #fff);
 }
 
@@ -498,12 +498,6 @@ body {
 .rule-table td:nth-child(6) { min-width: 96px; } /* 值来源 */
 .rule-table td:nth-child(7) { min-width: 100px; } /* 示例 / 格式 */
 .rule-table td:nth-child(8) { min-width: 220px; } /* 字段说明 */
-.rule-table td.col-note,
-.rule-table th.col-note {
-  min-width: 180px;
-  background: var(--amber-soft);
-}
-
 .col-required.is-yes { color: var(--primary); font-weight: 600; }
 
 .guess-tag {
@@ -660,13 +654,8 @@ body {
     color: #d8f0ea;
   }
 
-  .rule-table tbody tr:nth-child(even) td:not(.col-note) {
+  .rule-table tbody tr:nth-child(even) td {
     background: color-mix(in srgb, var(--accent-soft) 35%, var(--card));
-  }
-
-  .rule-table td.col-note,
-  .rule-table th.col-note {
-    background: var(--amber-soft);
   }
 
   .send-btn:disabled {

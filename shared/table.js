@@ -1,7 +1,7 @@
 /**
  * 把抽取结果排成多张表。列顺序固定。
  * 页面列：名称、ID、类型、必填、默认值、值来源、示例/格式、字段说明。
- * 「AI理解」与缺口补全来自模型；补全格带 marks，导出时标注「AI补全」。页面已有值不覆盖。
+ * 模型只补空缺格，补全格带 marks，导出时标注「AI补全」。页面已有值不覆盖。
  */
 var FormTable = (function () {
   var KIND_LABEL = {
@@ -43,7 +43,7 @@ var FormTable = (function () {
     contenteditable: "富文本"
   };
 
-  var HEADERS = ["字段名称", "ID", "字段类型", "是否必填", "默认值", "值来源", "示例 / 格式", "字段说明", "AI理解"];
+  var HEADERS = ["字段名称", "ID", "字段类型", "是否必填", "默认值", "值来源", "示例 / 格式", "字段说明"];
 
   function kindLabel(field) {
     var label = KIND_LABEL[field.kind] || KIND_LABEL[field.type] || field.type || "字段";
@@ -182,6 +182,9 @@ var FormTable = (function () {
     (field.help || []).forEach(function (item) {
       pushUnique(parts, plainHelpText(field, item));
     });
+    if (!String(field.label || "").trim() && !String(field.placeholder || "").trim()) {
+      pushUnique(parts, "页面没有给出标签");
+    }
     if (field.disabled) pushUnique(parts, "已禁用");
     if (field.readOnly) pushUnique(parts, "只读");
     if (field.inInactivePanel) {
@@ -245,7 +248,6 @@ var FormTable = (function () {
           valueSource: valueSourceText(field),
           exampleFormat: exampleFormatText(field),
           description: description(field),
-          note: "",
           marks: {},
           field: field
         });
@@ -263,20 +265,11 @@ var FormTable = (function () {
 
   function enrichRow(row, writeup) {
     var fills = (writeup && writeup.fills) || {};
-    var rules = (writeup && writeup.rules) || {};
     var fill = Object.assign({}, fills[row.index] || {});
-    if (!fill.note && rules[row.index]) fill.note = rules[row.index];
     if (typeof FormWriteup !== "undefined" && FormWriteup.mergeIntoRow) {
       return FormWriteup.mergeIntoRow(row, fill).row;
     }
-    // 无 FormWriteup 时至少挂上 note
-    var next = Object.assign({}, row, { marks: Object.assign({}, row.marks || {}) });
-    var note = noteText(fill.note || rules[row.index] || "");
-    if (note) {
-      next.note = note;
-      next.marks.note = true;
-    }
-    return next;
+    return row;
   }
 
   function sections(extraction, writeup) {
@@ -305,33 +298,6 @@ var FormTable = (function () {
     return text + " 〔AI补全〕";
   }
 
-  function looksLikeFluff(text) {
-    if (!text) return true;
-    // 半截定语、复述字段名、空泛套话：宁可不展示
-    if (/的$/.test(text) && text.length <= 16) return true;
-    if (/^(该|此|本)?(字段|表单项|控件)/.test(text) && text.length <= 16) return true;
-    if (/^(用于|用来|表示|填写|输入|选择).{0,8}$/.test(text)) return true;
-    // 「该单位到场」「我方主宾」这类过短、几乎只在复述名称的碎片
-    if (text.length <= 8 && !/(与|和|或|对应|区分|影响|配合|一起|不要|用于|用来|区别|不是|而是)/.test(text)) return true;
-    return false;
-  }
-
-  function noteText(remark) {
-    var text = String(remark || "").trim();
-    if (!text) return "";
-    text = text.replace(/^AI\s*猜测[:：]\s*/i, "");
-    text = text.replace(/^AI理解[:：]\s*/i, "");
-    // 只取第一段，去掉堆叠的多条猜测，但不要按逗号切成半截
-    text = text.split(/\n/)[0].trim();
-    if (!text || text === "—" || text === "-" || text === "无" || text === "无补充") return "";
-    var clause = text.split(/[。；;！!？?]/)[0].trim();
-    if (clause) text = clause;
-    if (looksLikeFluff(text)) return "";
-    // 完整一句可以稍长；只在异常冗长时收尾，避免再切成 20 字废话
-    if (text.length > 80) text = text.slice(0, 80) + "…";
-    return text;
-  }
-
   function escapeCell(value) {
     return String(value || "")
       .replace(/\r\n/g, "\n")
@@ -341,23 +307,16 @@ var FormTable = (function () {
 
   function markdown(extraction, writeupOrRemarks) {
     var writeup = writeupOrRemarks;
-    if (writeupOrRemarks && !writeupOrRemarks.fills && !writeupOrRemarks.rules && typeof writeupOrRemarks === "object") {
-      // 兼容旧调用：第二个参数是 { index: note }
-      var keys = Object.keys(writeupOrRemarks);
-      var looksLikeNotesMap = keys.length && keys.every(function (k) { return /^\d+$/.test(k); });
-      if (looksLikeNotesMap) writeup = { rules: writeupOrRemarks, fills: {} };
-    }
     var page = (extraction && extraction.page) || {};
     var lines = ["# " + (page.title || "表单规则"), ""];
     if (page.url) lines.push(page.url, "");
-    lines.push("带「〔AI补全〕」的格子是模型根据上下文补的缺口，不是页面 DOM 原文。页面已写明的名称、必填、默认值等不会被覆盖。「AI理解」本身就是模型短读，可留空。", "");
+    lines.push("带「〔AI补全〕」的格子是模型根据上下文补的缺口，不是页面 DOM 原文。页面已写明的名称、必填、默认值等不会被覆盖。", "");
     sections(extraction, writeup).forEach(function (section) {
       lines.push("## " + section.title, "");
       lines.push("| " + HEADERS.join(" | ") + " |");
       lines.push("| " + HEADERS.map(function () { return "---"; }).join(" | ") + " |");
       section.rows.forEach(function (row) {
         var marks = row.marks || {};
-        var note = row.note || noteText(writeup && writeup.rules && writeup.rules[row.index]);
         var cells = [
           markedCell(row.name, marks.name),
           row.id,
@@ -366,8 +325,7 @@ var FormTable = (function () {
           row.defaultValue,
           markedCell(row.valueSource, marks.valueSource),
           markedCell(row.exampleFormat, marks.exampleFormat),
-          markedCell(row.description, marks.description),
-          markedCell(noteText(note), !!note)
+          markedCell(row.description, marks.description)
         ].map(escapeCell);
         lines.push("| " + cells.join(" | ") + " |");
       });
@@ -395,7 +353,6 @@ var FormTable = (function () {
     HEADERS: HEADERS,
     sections: sections,
     rows: rows,
-    noteText: noteText,
     markedCell: markedCell,
     markdown: markdown,
     fileName: fileName,
