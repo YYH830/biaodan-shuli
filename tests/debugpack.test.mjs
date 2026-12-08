@@ -45,6 +45,20 @@ assert.match(wrappedPack.html, /act-name/);
 assert.match(wrappedPack.html, /block/);
 console.log("debugpack keeps outer title: ok");
 
+const framed = new JSDOM(`<!DOCTYPE html><body>
+<h1>广东省道路运输从业人员管理服务平台</h1>
+<div class="content">
+  <iframe name="mainFrame" title="业务表单" srcdoc="<form class='layui-form' id='apply'><label>姓名</label><input id='XingMing' name='XingMing'></form>"></iframe>
+</div>
+</body>`, { url: "https://example.com/shell", runScripts: "outside-only" });
+const framedPack = load(framed).captureDebugDom();
+assert.equal(framedPack.ok, true);
+assert.equal(framedPack.hasForm, true);
+assert.match(framedPack.html, /XingMing/);
+assert.match(framedPack.html, /iframe/);
+assert.ok(framedPack.notes.some((note) => note.indexOf("iframe") !== -1));
+console.log("debugpack reads same-origin iframe form: ok");
+
 const empty = new JSDOM("<!DOCTYPE html><body><h1>说明</h1><p>这里没有表单。</p></body>", {
   url: "https://example.com/empty",
   runScripts: "outside-only"

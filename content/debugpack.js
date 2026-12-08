@@ -179,87 +179,242 @@ function captureDebugDom(rootDocument) {
   var view = doc.defaultView || (typeof window !== "undefined" ? window : null);
   try {
 
-  var controls = [];
-  Array.prototype.forEach.call(doc.querySelectorAll("input, textarea, select, [contenteditable=''], [contenteditable='true']"), function (el) {
-    if (isControl(el)) controls.push(el);
-  });
-  if (!controls.length) {
-    return { ok: false, message: "当前页没有找到表单，未导出。请打开带表单的页面后再试。" };
+  // 和 extractFormFields 一样：主文档、同源 iframe（含 srcdoc）里的表单都要导出。
+  function collectDocs(top) {
+    var list = [{ doc: top, frame: null }];
+    var blocked = 0;
+    function visit(root, depth) {
+      if (depth >= 3 || !root.querySelectorAll) return;
+      Array.prototype.forEach.call(root.querySelectorAll("iframe, frame"), function (frame) {
+        var child = null;
+        try { child = frame.contentDocument; } catch (err) { child = null; }
+        var srcdoc = "";
+        try { srcdoc = frame.getAttribute("srcdoc") || ""; } catch (err) { srcdoc = ""; }
+        var hasControls = false;
+        try {
+          hasControls = !!(child && child.querySelector &&
+            child.querySelector("input, textarea, select, [contenteditable='true']"));
+        } catch (err) { hasControls = false; }
+        // 有文档但里面还没渲染控件时，退回解析 srcdoc 本身。
+        if (child && child.body && (hasControls || !srcdoc)) {
+          list.push({ doc: child, frame: frame });
+          visit(child, depth + 1);
+          return;
+        }
+        if (srcdoc && typeof DOMParser !== "undefined") {
+          try {
+            var parsed = new DOMParser().parseFromString(srcdoc, "text/html");
+            if (parsed && parsed.body) {
+              list.push({ doc: parsed, frame: frame, synthetic: true });
+              return;
+            }
+          } catch (err) {}
+        }
+        blocked += 1;
+      });
+    }
+    visit(top, 0);
+    return { docs: list, blocked: blocked };
   }
 
-  var seeds = [];
-  controls.forEach(function (el) {
-    var host = null;
-    try {
-      host = el.closest("form, .el-form, .ant-form, .n-form, .arco-form, .ivu-form, .van-form");
-    } catch (err) { host = null; }
-    if (!host) host = el.parentElement || el;
-    if (seeds.indexOf(host) === -1) seeds.push(host);
-  });
-
-  var regions = [];
-  seeds.forEach(function (seed) {
-    var region = expandRegion(seed);
-    var dominated = false;
-    for (var i = 0; i < regions.length; i += 1) {
-      if (regions[i] === region || (regions[i].contains && regions[i].contains(region))) {
-        dominated = true;
-        break;
-      }
-      if (region.contains && region.contains(regions[i])) {
-        regions[i] = region;
-        dominated = true;
-        break;
-      }
+  // 文档本身 + 打开的影子根，扫描范围与 extractFormFields 一致。
+  function scanRoots(top) {
+    var roots = [top];
+    var stack = [top];
+    while (stack.length) {
+      var root = stack.pop();
+      var all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+      Array.prototype.forEach.call(all, function (el) {
+        if (el.shadowRoot) {
+          roots.push(el.shadowRoot);
+          stack.push(el.shadowRoot);
+        }
+      });
     }
-    if (!dominated) regions.push(region);
-  });
-  regions = regions.filter(function (region, index) {
-    return !regions.some(function (other, otherIndex) {
-      return otherIndex !== index && other !== region && other.contains && other.contains(region);
+    return roots;
+  }
+
+  function controlsIn(target) {
+    var found = [];
+    scanRoots(target).forEach(function (root) {
+      if (!root.querySelectorAll) return;
+      Array.prototype.forEach.call(root.querySelectorAll("input, textarea, select, [contenteditable=''], [contenteditable='true']"), function (el) {
+        if (isControl(el) && found.indexOf(el) === -1) found.push(el);
+      });
     });
+    return found;
+  }
+
+  // 把文档内坐标换算到顶层文档坐标（含 iframe 的偏移和各级滚动）。
+  function docOffset(target) {
+    var dx = 0;
+    var dy = 0;
+    var current = target;
+    var guard = 0;
+    while (current && guard < 4) {
+      guard += 1;
+      var win = current.defaultView;
+      if (win) {
+        dx += win.scrollX || 0;
+        dy += win.scrollY || 0;
+      }
+      var frameEl = null;
+      try { frameEl = win && win.frameElement; } catch (err) { frameEl = null; }
+      if (!frameEl) break;
+      var rect = { top: 0, left: 0 };
+      try { rect = frameEl.getBoundingClientRect(); } catch (err) {}
+      dx += rect.left;
+      dy += rect.top;
+      current = frameEl.ownerDocument;
+    }
+    return { x: dx, y: dy };
+  }
+
+  function rectInTop(el, target) {
+    var rect = null;
+    try { rect = el.getBoundingClientRect(); } catch (err) { rect = null; }
+    if (!rect) return null;
+    var offset = docOffset(target);
+    return {
+      top: rect.top + offset.y,
+      left: rect.left + offset.x,
+      right: rect.left + offset.x + rect.width,
+      bottom: rect.top + offset.y + rect.height
+    };
+  }
+
+  // iframe 内部无法靠顶层滚动展开，长图只能覆盖外层看得见的那一块。
+  function frameBox(frame) {
+    var box = rectInTop(frame, frame.ownerDocument);
+    if (!box) return null;
+    var visibleH = 0;
+    var visibleW = 0;
+    try {
+      visibleH = frame.clientHeight || 0;
+      visibleW = frame.clientWidth || 0;
+    } catch (err) { visibleH = 0; visibleW = 0; }
+    if (visibleH > 1) box.bottom = Math.min(box.bottom, box.top + visibleH);
+    if (visibleW > 1) box.right = Math.min(box.right, box.left + visibleW);
+    return box;
+  }
+
+  function frameLabel(frame) {
+    var src = "";
+    try { src = frame.getAttribute("src") || frame.getAttribute("name") || ""; } catch (err) { src = ""; }
+    src = String(src).replace(/\s+/g, " ").trim();
+    if (src.indexOf("data:") === 0) src = "srcdoc";
+    if (src.length > 120) src = src.slice(0, 120) + "…";
+    return src;
+  }
+
+  function dedupeRegions(seeds) {
+    var regions = [];
+    seeds.forEach(function (seed) {
+      var region = expandRegion(seed);
+      var dominated = false;
+      for (var i = 0; i < regions.length; i += 1) {
+        if (regions[i] === region || (regions[i].contains && regions[i].contains(region))) {
+          dominated = true;
+          break;
+        }
+        if (region.contains && region.contains(regions[i])) {
+          regions[i] = region;
+          dominated = true;
+          break;
+        }
+      }
+      if (!dominated) regions.push(region);
+    });
+    return regions.filter(function (region, index) {
+      return !regions.some(function (other, otherIndex) {
+        return otherIndex !== index && other !== region && other.contains && other.contains(region);
+      });
+    });
+  }
+
+  var scanned = collectDocs(doc);
+  var groups = [];
+  scanned.docs.forEach(function (item) {
+    var controls = controlsIn(item.doc);
+    if (!controls.length) return;
+    var seeds = [];
+    controls.forEach(function (el) {
+      var host = null;
+      try {
+        host = el.closest("form, .el-form, .ant-form, .n-form, .arco-form, .ivu-form, .van-form, .layui-form");
+      } catch (err) { host = null; }
+      if (!host) host = el.parentElement || el;
+      if (seeds.indexOf(host) === -1) seeds.push(host);
+    });
+    groups.push({ doc: item.doc, frame: item.frame, regions: dedupeRegions(seeds) });
   });
 
+  if (!groups.length) {
+    var missing = scanned.blocked
+      ? "当前页没有找到表单，未导出。表单可能在 " + scanned.blocked + " 个跨域 iframe 里，扩展读不到。"
+      : "当前页没有找到表单，未导出。请打开带表单的页面后再试。";
+    return { ok: false, message: missing };
+  }
+
+  var usedFrame = groups.some(function (group) { return !!group.frame; });
   var parts = [];
   var notes = [
     "HTML 是表单所在区域及其外层标题/卡片的 outerHTML，不是整站镜像。",
     "密码、以及名称里带 csrf/token/secret 的输入值已清空。",
-    "跨域 iframe 和封闭 Shadow DOM 的内部结构不在这份 HTML 里；长图只能拍到当前页看得见的那一层。"
+    "同源 iframe 的内部结构已包含在这份 HTML 里；跨域 iframe 和封闭 Shadow DOM 读不到。"
   ];
+  if (scanned.blocked) notes.push("有 " + scanned.blocked + " 个跨域 iframe 读不到，未包含在 HTML 里。");
+  if (usedFrame) notes.push("表单在 iframe 内：HTML 含其内部结构，但长图只能覆盖外层当前可见的那一块。");
+
   var htmlBudget = MAX_HTML;
-  regions.forEach(function (region, index) {
-    var chunks = preamble(region).map(serialize);
-    chunks.push(serialize(region));
-    var piece = chunks.join("\n");
-    if (piece.length > htmlBudget) {
-      piece = piece.slice(0, htmlBudget) + "\n<!-- 区域 HTML 过长，已截断 -->";
-      notes.push("第 " + (index + 1) + " 块 HTML 过长，已截断。");
-      htmlBudget = 0;
-    } else {
-      htmlBudget -= piece.length;
-    }
-    var label = tagName(region).toLowerCase();
-    var id = region.id ? "#" + region.id : "";
-    var cls = classText(region).split(/\s+/).filter(Boolean).slice(0, 3).join(".");
-    if (cls) label += "." + cls;
-    parts.push("<!-- 区域 " + (index + 1) + "：" + label + id + " -->\n" + piece);
+  var regionIndex = 0;
+  groups.forEach(function (group) {
+    group.regions.forEach(function (region) {
+      regionIndex += 1;
+      var chunks = preamble(region).map(serialize);
+      chunks.push(serialize(region));
+      var piece = chunks.join("\n");
+      if (piece.length > htmlBudget) {
+        piece = piece.slice(0, htmlBudget) + "\n<!-- 区域 HTML 过长，已截断 -->";
+        notes.push("第 " + regionIndex + " 块 HTML 过长，已截断。");
+        htmlBudget = 0;
+      } else {
+        htmlBudget -= piece.length;
+      }
+      var label = tagName(region).toLowerCase();
+      var id = region.id ? "#" + region.id : "";
+      var cls = classText(region).split(/\s+/).filter(Boolean).slice(0, 3).join(".");
+      if (cls) label += "." + cls;
+      var where = "";
+      if (group.frame) {
+        var src = frameLabel(group.frame);
+        where = "（iframe" + (src ? "：" + src : "") + "）";
+      }
+      var commentText = String(label + id + where).replace(/--/g, "- -");
+      parts.push("<!-- 区域 " + regionIndex + "：" + commentText + " -->\n" + piece);
+    });
   });
 
   var union = null;
-  regions.forEach(function (region) {
-    var rect = null;
-    try { rect = region.getBoundingClientRect(); } catch (err) { rect = null; }
-    if (!rect || rect.width < 2 || rect.height < 2) return;
-    var top = rect.top + ((view && view.scrollY) || 0);
-    var left = rect.left + ((view && view.scrollX) || 0);
-    var next = { top: top, left: left, right: left + rect.width, bottom: top + rect.height };
-    if (!union) union = next;
+  function addBox(box) {
+    if (!box) return;
+    if (!(box.right - box.left > 1) || !(box.bottom - box.top > 1)) return;
+    if (!union) union = { top: box.top, left: box.left, right: box.right, bottom: box.bottom };
     else {
-      union.top = Math.min(union.top, next.top);
-      union.left = Math.min(union.left, next.left);
-      union.right = Math.max(union.right, next.right);
-      union.bottom = Math.max(union.bottom, next.bottom);
+      union.top = Math.min(union.top, box.top);
+      union.left = Math.min(union.left, box.left);
+      union.right = Math.max(union.right, box.right);
+      union.bottom = Math.max(union.bottom, box.bottom);
     }
+  }
+  groups.forEach(function (group) {
+    if (group.frame) {
+      addBox(frameBox(group.frame));
+      return;
+    }
+    group.regions.forEach(function (region) {
+      addBox(rectInTop(region, doc));
+    });
   });
 
   var overlay = 0;
