@@ -88,6 +88,41 @@ for (let i = 0; i < zip.length - 4; i += 1) {
   }
 }
 assert.deepEqual(names, ["readme.txt", "form.html", "form-long.png"]);
-const fileName = sampleWin.debugPackFileName({ title: "示例 注册/表" }, new Date(2026, 11, 8, 3, 30));
-assert.match(fileName, /^前端导出-示例-注册-表-20261208-0330\.zip$/);
+const fileName = sampleWin.debugPackFileName({ title: "示例 注册/表", url: "https://example.com/register?token=1" }, new Date(2026, 11, 8, 3, 30));
+assert.equal(fileName, "前端导出-example.com-20261208-0330.zip");
+assert.equal(sampleWin.debugPackFileName({ title: "示例 注册/表" }, new Date(2026, 11, 8, 3, 30)), "前端导出-page-20261208-0330.zip");
+assert.doesNotMatch(fileName, /[\\/:*?"<>|]/);
+assert.equal(sampleWin.debugPackAsciiName(new Date(2026, 11, 8, 3, 30)), "frontend-export-20261208-0330.zip");
 console.log("debugpack zip: ok");
+
+const formFiles = sampleWin.buildExportFiles(packed, { pngBytes: new Uint8Array([137, 80, 78, 71]) });
+const formZip = sampleWin.buildStoredZip(formFiles);
+assert.ok(zipNames(formZip).indexOf("form.html") !== -1);
+assert.ok(zipNames(formZip).indexOf("form-long.png") !== -1);
+assert.match(formFiles[1].data, /<form/i);
+console.log("debugpack form export includes html: ok");
+
+const htmlOnly = sampleWin.buildExportFiles(packed, { shotNote: "长图没有截成：无法截取标签页" });
+assert.equal([...htmlOnly].map((file) => file.name).join("|"), "readme.txt|form.html");
+assert.match(htmlOnly[0].data, /长图没有截成/);
+assert.match(htmlOnly[1].data, /姓名/);
+const htmlZip = sampleWin.buildStoredZip(htmlOnly);
+assert.equal([...zipNames(htmlZip)].join("|"), "readme.txt|form.html");
+console.log("debugpack image failure still packs html: ok");
+
+assert.equal(sampleWin.classifyCapture(null).kind, "error");
+assert.equal(sampleWin.classifyCapture({ ok: false, message: "当前页没有找到表单，未导出。" }).kind, "no-form");
+assert.equal(sampleWin.classifyCapture(packed).kind, "ok");
+assert.equal(sampleWin.classifyCapture({ ok: true, hasForm: true, html: "" }).kind, "error");
+console.log("debugpack classify capture: ok");
+
+function zipNames(bytes) {
+  const found = [];
+  for (let i = 0; i < bytes.length - 4; i += 1) {
+    if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x03 && bytes[i + 3] === 0x04) {
+      const nameLen = bytes[i + 26] | (bytes[i + 27] << 8);
+      found.push(new TextDecoder().decode(bytes.slice(i + 30, i + 30 + nameLen)));
+    }
+  }
+  return found;
+}

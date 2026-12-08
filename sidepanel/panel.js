@@ -1171,15 +1171,136 @@
     });
   }
 
-  function downloadBlob(blob, filename) {
-    var url = URL.createObjectURL(blob);
+  function exportErrorText(err) {
+    if (err && err.code === "no-form" && err.message) return err.message;
+    var text = friendlyTabError(err);
+    var raw = (err && err.message) || "";
+    if (!text) text = raw || "导出没有完成。";
+    if (raw && text.indexOf(raw) === -1 && raw !== "restricted") text = text + "（" + raw + "）";
+    return text;
+  }
+
+  function anchorDownload(url, filename) {
     var link = document.createElement("a");
     link.href = url;
     link.download = filename;
+    link.rel = "noopener";
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+  }
+
+  /**
+   * 「下载 Markdown」在点击当下用 a[download]，所以能下到。
+   * 导出要等采集和截图，保存已经离开那次点击，所以先用 downloads 写入下载目录，
+   * 失败再换英文文件名，最后退回和 Markdown 相同的链接下载。
+   */
+  function downloadBlob(blob, filename, asciiName) {
+    var url = URL.createObjectURL(blob);
+    var revoked = false;
+    function revokeLater() {
+      if (revoked) return;
+      revoked = true;
+      setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+    }
+    function byApi(name) {
+      return new Promise(function (resolve, reject) {
+        if (!chrome.downloads || !chrome.downloads.download) {
+          reject(new Error("当前浏览器没有下载接口"));
+          return;
+        }
+        try {
+          chrome.downloads.download({
+            url: url,
+            filename: name,
+            saveAs: false,
+            conflictAction: "uniquify"
+          }, function (id) {
+            var failure = chrome.runtime && chrome.runtime.lastError;
+            if (failure || id == null) reject(new Error((failure && failure.message) || "下载没有开始"));
+            else resolve(name);
+          });
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error(String(err || "下载没有开始")));
+        }
+      });
+    }
+    var primary = filename || asciiName;
+    var fallback = asciiName && asciiName !== primary ? asciiName : primary;
+    if (chrome.downloads && chrome.downloads.download) {
+      return byApi(primary).catch(function () {
+        if (fallback === primary) throw new Error("下载没有开始");
+        return byApi(fallback);
+      }).then(function (saved) {
+        revokeLater();
+        return { name: saved, via: "downloads" };
+      }).catch(function (err) {
+        // 「下载 Markdown」用的就是这次点击里的 a[download]，导出发生在采集之后，再试一次同样的链接。
+        try {
+          anchorDownload(url, fallback);
+          revokeLater();
+          return { name: fallback, via: "anchor", apiError: (err && err.message) || "" };
+        } catch (anchorErr) {
+          revokeLater();
+          var wrapped = anchorErr instanceof Error ? anchorErr : new Error("下载没有开始");
+          wrapped.apiError = (err && err.message) || "";
+          throw wrapped;
+        }
+      });
+    }
+    try {
+      anchorDownload(url, fallback);
+      revokeLater();
+      return Promise.resolve({ name: fallback, via: "anchor" });
+    } catch (err) {
+      revokeLater();
+      return Promise.reject(err instanceof Error ? err : new Error("下载没有开始"));
+    }
+  }
+
+  function deliverExportZip(pack, fileOptions, notice) {
+    var files;
+    var zip;
+    try {
+      files = buildExportFiles(pack, fileOptions);
+      zip = buildStoredZip(files);
+    } catch (err) {
+      state.formNotice = {
+        tone: "error",
+        text: "打包失败：" + ((err && err.message) || "未知错误") + "。未导出。"
+      };
+      return Promise.resolve();
+    }
+    var when = new Date();
+    var preferred = debugPackFileName(pack.page, when);
+    var ascii = debugPackAsciiName(when);
+    var hasImage = files.some(function (file) { return file.name === "form-long.png"; });
+    return downloadBlob(new Blob([zip], { type: "application/zip" }), preferred, ascii).then(function (saved) {
+      var lead = saved.via === "downloads" ? "已开始下载「" + saved.name + "」。" : "已触发下载「" + saved.name + "」。若没看到文件，看一下浏览器是否拦截了下载。";
+      var text = lead + "包里有 form.html" + (hasImage ? " 和 form-long.png。" : "。长图没有放进包里。");
+      if (notice) text = notice + text;
+      state.formNotice = { tone: notice ? "error" : "", text: text };
+    }, function (err) {
+      var why = (err && (err.apiError || err.message)) || "下载没有开始";
+      var text = "压缩包没有保存下来：" + why + "。";
+      if (notice) text = notice + text;
+      state.formNotice = { tone: "error", text: text };
+    });
+  }
+
+  function withTimeout(promise, ms, message) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        reject(new Error(message));
+      }, ms);
+      promise.then(function (value) {
+        clearTimeout(timer);
+        resolve(value);
+      }, function (err) {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
   }
 
   function exportDebugPack() {
@@ -1197,9 +1318,10 @@
       });
     }).then(function (result) {
       pack = result;
-      if (!pack || pack.ok === false || !pack.hasForm) {
-        var empty = new Error((pack && pack.message) || "当前页没有找到表单，未导出。请打开带表单的页面后再试。");
-        empty.code = "no-form";
+      var gate = classifyCapture(pack);
+      if (gate.kind !== "ok") {
+        var empty = new Error(gate.message);
+        empty.code = gate.kind === "no-form" ? "no-form" : "read";
         throw empty;
       }
       var plan = planFormShots(pack, { maxShots: 8 });
@@ -1223,62 +1345,36 @@
             images.push(img);
           });
         });
-        return chain.then(function () {
+        return withTimeout(chain.then(function () {
           return { plan: plan, images: images, shotNote: "" };
-        });
+        }), 20000, "长图超时，已停止截图");
       });
     }).then(function (shot) {
-      var notes = (pack.notes || []).slice();
-      if (shot.plan && shot.plan.truncated) notes.push("长图只覆盖了表单区域的前几屏，更下面的部分没有截全。");
-      if (shot.shotNote) notes.push(shot.shotNote);
-      notes.push("长图按标签页当时的可见宽度截取。侧栏打开时页面会窄一些；吸顶栏可能挡住后面几段的顶边，第一段仍包含顶部。");
-      var readme = [
-        "前端导出",
-        "页面：" + ((pack.page && pack.page.title) || "无标题"),
-        "地址：" + ((pack.page && pack.page.url) || ""),
-        ""
-      ].concat(notes).join("\n");
-      var files = [
-        { name: "readme.txt", data: readme },
-        { name: "form.html", data: pack.html || "" }
-      ];
+      if (pack && pack.notes && pack.notes.indexOf("长图按标签页当时的可见宽度截取。侧栏打开时页面会窄一些；吸顶栏可能挡住后面几段的顶边，第一段仍包含顶部。") === -1) {
+        pack.notes = (pack.notes || []).concat(["长图按标签页当时的可见宽度截取。侧栏打开时页面会窄一些；吸顶栏可能挡住后面几段的顶边，第一段仍包含顶部。"]);
+      }
       var imageTask = shot.images && shot.images.length
-        ? stitchFormShots(shot.images, shot.plan.shots, pack.viewport).then(function (png) {
-          files.push({ name: "form-long.png", data: png.bytes });
-          if (png.scaled) notes.push("长图过高，已缩小后放进压缩包。");
-        })
-        : Promise.resolve();
-      return imageTask.then(function () {
-        files[0].data = [
-          "前端导出",
-          "页面：" + ((pack.page && pack.page.title) || "无标题"),
-          "地址：" + ((pack.page && pack.page.url) || ""),
-          ""
-        ].concat(notes).join("\n");
-        var zip = buildStoredZip(files);
-        var name = debugPackFileName(pack.page, new Date());
-        downloadBlob(new Blob([zip], { type: "application/zip" }), name);
-        var hasImage = files.some(function (file) { return file.name === "form-long.png"; });
-        state.formNotice = {
-          tone: "",
-          text: "已下载「" + name + "」。包里有 form.html" + (hasImage ? " 和 form-long.png。" : "。长图没有生成。")
-        };
+        ? stitchFormShots(shot.images, shot.plan.shots, pack.viewport)
+        : Promise.resolve(null);
+      return imageTask.then(function (png) {
+        var shotNote = shot.shotNote || "";
+        if (png && png.scaled) shotNote = (shotNote ? shotNote + " " : "") + "长图过高，已缩小后放进压缩包。";
+        return deliverExportZip(pack, {
+          truncated: !!(shot.plan && shot.plan.truncated),
+          shotNote: shotNote,
+          pngBytes: png && png.bytes
+        }, "");
       });
     }).catch(function (err) {
-      if (err && err.name === "AbortError") return;
-      var text = err && err.code === "no-form" ? err.message : friendlyTabError(err);
-      if (pack && pack.hasForm && err && err.code !== "no-form") {
-        try {
-          var fallback = buildStoredZip([
-            { name: "readme.txt", data: "长图失败：" + text + "\n" + ((pack.notes || []).join("\n")) },
-            { name: "form.html", data: pack.html || "" }
-          ]);
-          var name = debugPackFileName(pack.page, new Date());
-          downloadBlob(new Blob([fallback], { type: "application/zip" }), name);
-          text = "长图没有截成，已改为只下载 HTML（" + name + "）。" + text;
-        } catch (ignore) {}
+      if (err && err.name === "AbortError") return null;
+      var text = exportErrorText(err);
+      if (pack && pack.hasForm && pack.html && (!err || err.code !== "no-form")) {
+        return deliverExportZip(pack, {
+          shotNote: "长图没有截成：" + text
+        }, "长图没有截成，已改为只下载 HTML。");
       }
       state.formNotice = { tone: "error", text: text };
+      return null;
     }).finally(function () {
       var restore = savedScroll
         ? runInPage(tab.id, [], scrollPageTo, [savedScroll]).catch(function () {})
@@ -1286,6 +1382,10 @@
       restore.finally(function () {
         setBusy(false);
         renderFormPane();
+        if (formNotice && !formNotice.hidden) {
+          if (formScroll) formScroll.scrollTop = 0;
+          try { formNotice.scrollIntoView({ block: "start" }); } catch (err) {}
+        }
       });
     });
   }

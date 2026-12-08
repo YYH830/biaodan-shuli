@@ -177,6 +177,7 @@ function captureDebugDom(rootDocument) {
   }
 
   var view = doc.defaultView || (typeof window !== "undefined" ? window : null);
+  try {
 
   var controls = [];
   Array.prototype.forEach.call(doc.querySelectorAll("input, textarea, select, [contenteditable=''], [contenteditable='true']"), function (el) {
@@ -311,6 +312,21 @@ function captureDebugDom(rootDocument) {
       devicePixelRatio: (view && view.devicePixelRatio) || 1
     }
   };
+  } catch (err) {
+    return {
+      ok: false,
+      message: "读取页面结构失败：" + ((err && err.message) || "未知错误") + "。未导出。"
+    };
+  }
+}
+
+function classifyCapture(pack) {
+  if (!pack) return { kind: "error", message: "没有读到页面结构。未导出。" };
+  if (pack.ok === false || !pack.hasForm) {
+    return { kind: "no-form", message: pack.message || "当前页没有找到表单，未导出。请打开带表单的页面后再试。" };
+  }
+  if (!pack.html) return { kind: "error", message: "页面上有表单，但没有得到 HTML。未导出。" };
+  return { kind: "ok", message: "" };
 }
 
 /**
@@ -362,15 +378,53 @@ function planFormShots(pack, options) {
   return { shots: shots, truncated: covered < bottom - 2, top: top, bottom: bottom };
 }
 
-function debugPackFileName(page, date) {
-  var title = String((page && page.title) || "页面");
-  title = title.replace(/[\\/:*?"<>|\s]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
-  if (!title) title = "页面";
-  if (title.length > 24) title = title.slice(0, 24);
+function debugPackStamp(date) {
   var day = date || new Date();
   function pad(n) { return String(n).padStart(2, "0"); }
-  var stamp = day.getFullYear() + pad(day.getMonth() + 1) + pad(day.getDate()) + "-" + pad(day.getHours()) + pad(day.getMinutes());
-  return "前端导出-" + title + "-" + stamp + ".zip";
+  return day.getFullYear() + pad(day.getMonth() + 1) + pad(day.getDate()) + "-" + pad(day.getHours()) + pad(day.getMinutes());
+}
+
+function debugPackFileName(page, date) {
+  // 和 Markdown 一样优先用站点主机名，避免页面标题里的符号把下载文件名弄坏。
+  var host = "";
+  try {
+    if (page && page.url) host = new URL(page.url).host;
+  } catch (err) { host = ""; }
+  var slug = host || String((page && page.title) || "");
+  slug = slug.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  if (!slug) slug = "page";
+  if (slug.length > 40) slug = slug.slice(0, 40);
+  return "前端导出-" + slug + "-" + debugPackStamp(date) + ".zip";
+}
+
+/** 中文文件名被下载接口拒绝时用的纯英文名。 */
+function debugPackAsciiName(date) {
+  return "frontend-export-" + debugPackStamp(date) + ".zip";
+}
+
+/**
+ * 组装 zip 里的文件。没有长图字节时只放 HTML 和说明，并写明原因。
+ */
+function buildExportFiles(pack, options) {
+  options = options || {};
+  var notes = ((pack && pack.notes) || []).slice();
+  if (options.truncated) notes.push("长图只覆盖了表单区域的前几屏，更下面的部分没有截全。");
+  if (options.shotNote) notes.push(options.shotNote);
+  var page = (pack && pack.page) || {};
+  var readme = [
+    "前端导出",
+    "页面：" + (page.title || "无标题"),
+    "地址：" + (page.url || ""),
+    ""
+  ].concat(notes).join("\n");
+  var files = [
+    { name: "readme.txt", data: readme },
+    { name: "form.html", data: (pack && pack.html) || "" }
+  ];
+  if (options.pngBytes && options.pngBytes.length) {
+    files.push({ name: "form-long.png", data: options.pngBytes });
+  }
+  return files;
 }
 
 function crc32(bytes) {
