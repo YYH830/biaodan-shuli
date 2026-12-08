@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { JSDOM } from "jsdom";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function load(dom) {
+  dom.window.TextEncoder = TextEncoder;
+  dom.window.TextDecoder = TextDecoder;
+  dom.window.eval(fs.readFileSync(path.join(root, "content/debugpack.js"), "utf8"));
+  return dom.window;
+}
+
+const sample = fs.readFileSync(path.join(root, "demo/sample-form.html"), "utf8");
+const sampleDom = new JSDOM(sample, { url: "https://example.com/register", runScripts: "outside-only" });
+const sampleWin = load(sampleDom);
+const packed = sampleWin.captureDebugDom();
+assert.equal(packed.ok, true);
+assert.equal(packed.hasForm, true);
+assert.match(packed.html, /姓名/);
+assert.match(packed.html, /示例注册表单/);
+assert.match(packed.html, /<form/i);
+assert.doesNotMatch(packed.html, /SuperSecret123/);
+assert.doesNotMatch(packed.html, /csrf-token-should-not-leak/);
+console.log("debugpack sample form html: ok");
+
+const wrapped = new JSDOM(`<!DOCTYPE html><body>
+<div class="block">
+  <div class="block-head"><span class="title">基本信息</span></div>
+  <div class="block-body">
+    <form class="el-form" id="activity">
+      <label class="el-form-item__label">活动名称</label>
+      <input id="act-name" name="title">
+    </form>
+  </div>
+</div>
+</body>`, { url: "https://example.com/activity", runScripts: "outside-only" });
+const wrappedWin = load(wrapped);
+const wrappedPack = wrappedWin.captureDebugDom();
+assert.equal(wrappedPack.ok, true);
+assert.match(wrappedPack.html, /基本信息/);
+assert.match(wrappedPack.html, /act-name/);
+assert.match(wrappedPack.html, /block/);
+console.log("debugpack keeps outer title: ok");
+
+const empty = new JSDOM("<!DOCTYPE html><body><h1>说明</h1><p>这里没有表单。</p></body>", {
+  url: "https://example.com/empty",
+  runScripts: "outside-only"
+});
+const emptyPack = load(empty).captureDebugDom();
+assert.equal(emptyPack.ok, false);
+assert.match(emptyPack.message, /没有找到表单/);
+assert.match(emptyPack.message, /未导出/);
+console.log("debugpack no form: ok");
+
+const plan = sampleWin.planFormShots({
+  box: { top: 100, left: 16, width: 640, height: 2500 },
+  overlay: 40,
+  viewport: { width: 800, height: 700, pageWidth: 800, pageHeight: 4000, scrollX: 0, scrollY: 0 }
+}, { maxShots: 8 });
+assert.ok(plan.shots.length >= 3);
+assert.equal(plan.shots[0].sliceTop, 88);
+assert.ok(plan.shots[plan.shots.length - 1].sliceBottom >= 2600);
+assert.equal(plan.truncated, false);
+const shortPlan = sampleWin.planFormShots({
+  box: { top: 0, left: 0, width: 400, height: 5000 },
+  overlay: 0,
+  viewport: { width: 400, height: 800, pageWidth: 400, pageHeight: 5000 }
+}, { maxShots: 2 });
+assert.equal(shortPlan.shots.length, 2);
+assert.equal(shortPlan.truncated, true);
+console.log("debugpack shot plan: ok");
+
+const zip = sampleWin.buildStoredZip([
+  { name: "readme.txt", data: "说明" },
+  { name: "form.html", data: "<form></form>" },
+  { name: "form-long.png", data: new Uint8Array([137, 80, 78, 71]) }
+]);
+assert.equal(zip[0], 0x50);
+assert.equal(zip[1], 0x4b);
+const names = [];
+for (let i = 0; i < zip.length - 4; i += 1) {
+  if (zip[i] === 0x50 && zip[i + 1] === 0x4b && zip[i + 2] === 0x03 && zip[i + 3] === 0x04) {
+    const nameLen = zip[i + 26] | (zip[i + 27] << 8);
+    names.push(new TextDecoder().decode(zip.slice(i + 30, i + 30 + nameLen)));
+  }
+}
+assert.deepEqual(names, ["readme.txt", "form.html", "form-long.png"]);
+const fileName = sampleWin.debugPackFileName({ title: "示例 注册/表" }, new Date(2026, 11, 8, 3, 30));
+assert.match(fileName, /^排查包-示例-注册-表-20261208-0330\.zip$/);
+console.log("debugpack zip: ok");

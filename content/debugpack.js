@@ -1,0 +1,453 @@
+/**
+ * 导出「排查包」用的只读采集。
+ *
+ * 会被侧栏用 chrome.scripting.executeScript 注进当前页，也会被测试直接调用。
+ * 不改页面上的表单值。调用方若要截长图，会暂时滚动窗口，截完再滚回去。
+ *
+ * 目标是让助手看到表单及其外层标题/卡片的真实 DOM，不是做离线整站镜像。
+ */
+function captureDebugDom(rootDocument) {
+  "use strict";
+
+  var doc = rootDocument || (typeof document !== "undefined" ? document : null);
+  if (!doc || !doc.body) {
+    return { ok: false, message: "当前页没有找到表单，未导出。请打开带表单的页面后再试。" };
+  }
+
+  var MAX_REGION = 420000;
+  var MAX_HTML = 700000;
+  var IGNORE_TYPE = { button: 1, submit: 1, reset: 1, image: 1 };
+
+  function tagName(el) {
+    return String((el && el.tagName) || "").toUpperCase();
+  }
+
+  function classText(el) {
+    if (!el) return "";
+    var raw = el.className;
+    if (raw == null) return "";
+    return String(raw.baseVal != null ? raw.baseVal : raw);
+  }
+
+  function isControl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var tag = tagName(el);
+    if (tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (tag === "INPUT") {
+      var type = String(el.getAttribute("type") || "text").toLowerCase();
+      return !IGNORE_TYPE[type];
+    }
+    var editable = el.getAttribute && el.getAttribute("contenteditable");
+    return editable === "" || editable === "true";
+  }
+
+  function secretName(el) {
+    var blob = ((el.getAttribute && el.getAttribute("name")) || "") + " " + (el.id || "") + " " +
+      ((el.getAttribute && el.getAttribute("autocomplete")) || "");
+    return /csrf|token|secret|password|passwd|api[_-]?key|honeypot|trap/i.test(blob);
+  }
+
+  function outerSize(el) {
+    try {
+      return String(el && el.outerHTML || "").length;
+    } catch (err) {
+      return 900000000;
+    }
+  }
+
+  function looksLikeSection(el) {
+    if (!el || !el.matches) return false;
+    try {
+      return el.matches([
+        "form",
+        "[role='dialog']",
+        ".el-dialog",
+        ".el-drawer",
+        ".el-card",
+        ".ant-modal",
+        ".ant-drawer",
+        ".ant-card",
+        ".el-collapse",
+        ".el-collapse-item",
+        "[class*='dialog']",
+        "[class*='drawer']",
+        "[class*='card']",
+        "[class*='section']",
+        "[class*='block']",
+        "[class*='panel']"
+      ].join(", "));
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function hasHeading(el) {
+    if (!el || !el.querySelector) return false;
+    try {
+      return !!el.querySelector([
+        "h1", "h2", "h3", "h4", "h5", "h6",
+        "legend",
+        ".el-dialog__title",
+        ".el-card__header",
+        ".el-collapse-item__header",
+        ".el-divider__text",
+        ".ant-divider-inner-text",
+        ".title",
+        ".title-bar",
+        "[class*='title']",
+        "[class*='header']"
+      ].join(", "));
+    } catch (err) {
+      return false;
+    }
+  }
+
+  // 从控件或 form 往上收，尽量把标题、卡片头一起带上，但不要整页爬走。
+  function expandRegion(start) {
+    var chosen = start;
+    var node = start;
+    var hops = 0;
+    while (node && node.parentElement && hops < 10) {
+      var parent = node.parentElement;
+      if (tagName(parent) === "BODY" || tagName(parent) === "HTML") break;
+      if (outerSize(parent) > MAX_REGION) break;
+      chosen = parent;
+      node = parent;
+      hops += 1;
+      if (hasHeading(chosen) && looksLikeSection(chosen)) {
+        var outer = chosen.parentElement;
+        if (outer && tagName(outer) !== "BODY" && tagName(outer) !== "HTML" &&
+            looksLikeSection(outer) && outerSize(outer) <= MAX_REGION) {
+          chosen = outer;
+        }
+        break;
+      }
+    }
+    return chosen;
+  }
+
+  function scrub(root) {
+    if (!root || !root.querySelectorAll) return;
+    var nodes = [root].concat(Array.prototype.slice.call(root.querySelectorAll("*")));
+    nodes.forEach(function (el) {
+      var tag = tagName(el);
+      if (tag === "SCRIPT") {
+        el.textContent = "";
+        return;
+      }
+      if (tag === "STYLE" && (el.textContent || "").length > 20000) {
+        el.textContent = "/* 样式过长，已截断 */";
+        return;
+      }
+      if (tag === "IMG" || tag === "SOURCE") {
+        var src = el.getAttribute("src") || "";
+        if (src.indexOf("data:") === 0 && src.length > 2000) el.setAttribute("src", "");
+      }
+      if (tag === "INPUT") {
+        var type = String(el.getAttribute("type") || "text").toLowerCase();
+        if (type === "password" || ((type === "hidden" || type === "text") && secretName(el))) {
+          el.setAttribute("value", "");
+        }
+      }
+      if (tag === "TEXTAREA" && secretName(el)) el.textContent = "";
+    });
+  }
+
+  function serialize(el) {
+    var clone = el.cloneNode(true);
+    scrub(clone);
+    return clone.outerHTML || "";
+  }
+
+  function preamble(region) {
+    var nodes = [];
+    var prev = region.previousElementSibling;
+    var guard = 0;
+    while (prev && guard < 4 && nodes.length < 2) {
+      if (prev.querySelector && prev.querySelector("input, textarea, select, form")) break;
+      var text = String(prev.textContent || "").replace(/\s+/g, " ").trim();
+      var tag = tagName(prev);
+      var heading = /^H[1-6]$/.test(tag) || /title|header|divider/i.test(classText(prev));
+      if (heading && text && text.length <= 80) nodes.unshift(prev);
+      else if (text.length > 120) break;
+      prev = prev.previousElementSibling;
+      guard += 1;
+    }
+    return nodes;
+  }
+
+  var view = doc.defaultView || (typeof window !== "undefined" ? window : null);
+
+  var controls = [];
+  Array.prototype.forEach.call(doc.querySelectorAll("input, textarea, select, [contenteditable=''], [contenteditable='true']"), function (el) {
+    if (isControl(el)) controls.push(el);
+  });
+  if (!controls.length) {
+    return { ok: false, message: "当前页没有找到表单，未导出。请打开带表单的页面后再试。" };
+  }
+
+  var seeds = [];
+  controls.forEach(function (el) {
+    var host = null;
+    try {
+      host = el.closest("form, .el-form, .ant-form, .n-form, .arco-form, .ivu-form, .van-form");
+    } catch (err) { host = null; }
+    if (!host) host = el.parentElement || el;
+    if (seeds.indexOf(host) === -1) seeds.push(host);
+  });
+
+  var regions = [];
+  seeds.forEach(function (seed) {
+    var region = expandRegion(seed);
+    var dominated = false;
+    for (var i = 0; i < regions.length; i += 1) {
+      if (regions[i] === region || (regions[i].contains && regions[i].contains(region))) {
+        dominated = true;
+        break;
+      }
+      if (region.contains && region.contains(regions[i])) {
+        regions[i] = region;
+        dominated = true;
+        break;
+      }
+    }
+    if (!dominated) regions.push(region);
+  });
+  regions = regions.filter(function (region, index) {
+    return !regions.some(function (other, otherIndex) {
+      return otherIndex !== index && other !== region && other.contains && other.contains(region);
+    });
+  });
+
+  var parts = [];
+  var notes = [
+    "HTML 是表单所在区域及其外层标题/卡片的 outerHTML，不是整站镜像。",
+    "密码、以及名称里带 csrf/token/secret 的输入值已清空。",
+    "跨域 iframe 和封闭 Shadow DOM 的内部结构不在这份 HTML 里；长图只能拍到当前页看得见的那一层。"
+  ];
+  var htmlBudget = MAX_HTML;
+  regions.forEach(function (region, index) {
+    var chunks = preamble(region).map(serialize);
+    chunks.push(serialize(region));
+    var piece = chunks.join("\n");
+    if (piece.length > htmlBudget) {
+      piece = piece.slice(0, htmlBudget) + "\n<!-- 区域 HTML 过长，已截断 -->";
+      notes.push("第 " + (index + 1) + " 块 HTML 过长，已截断。");
+      htmlBudget = 0;
+    } else {
+      htmlBudget -= piece.length;
+    }
+    var label = tagName(region).toLowerCase();
+    var id = region.id ? "#" + region.id : "";
+    var cls = classText(region).split(/\s+/).filter(Boolean).slice(0, 3).join(".");
+    if (cls) label += "." + cls;
+    parts.push("<!-- 区域 " + (index + 1) + "：" + label + id + " -->\n" + piece);
+  });
+
+  var union = null;
+  regions.forEach(function (region) {
+    var rect = null;
+    try { rect = region.getBoundingClientRect(); } catch (err) { rect = null; }
+    if (!rect || rect.width < 2 || rect.height < 2) return;
+    var top = rect.top + ((view && view.scrollY) || 0);
+    var left = rect.left + ((view && view.scrollX) || 0);
+    var next = { top: top, left: left, right: left + rect.width, bottom: top + rect.height };
+    if (!union) union = next;
+    else {
+      union.top = Math.min(union.top, next.top);
+      union.left = Math.min(union.left, next.left);
+      union.right = Math.max(union.right, next.right);
+      union.bottom = Math.max(union.bottom, next.bottom);
+    }
+  });
+
+  var overlay = 0;
+  try {
+    var probeX = Math.max(8, Math.floor(((view && view.innerWidth) || 0) / 2));
+    var stack = doc.elementsFromPoint ? doc.elementsFromPoint(probeX, 1) : [];
+    Array.prototype.forEach.call(stack || [], function (el) {
+      var style = view && view.getComputedStyle ? view.getComputedStyle(el) : null;
+      if (!style || (style.position !== "fixed" && style.position !== "sticky")) return;
+      var rect = el.getBoundingClientRect();
+      if (rect.top <= 1 && rect.bottom > overlay && rect.bottom < ((view && view.innerHeight) || 800) * 0.35) {
+        overlay = rect.bottom;
+      }
+    });
+  } catch (err) { overlay = 0; }
+
+  var pageUrl = "";
+  try {
+    var url = new URL(doc.location.href);
+    pageUrl = url.origin + url.pathname;
+  } catch (err) { pageUrl = ""; }
+
+  var box = null;
+  if (union) {
+    box = {
+      top: union.top,
+      left: union.left,
+      width: Math.max(1, union.right - union.left),
+      height: Math.max(1, union.bottom - union.top)
+    };
+  } else {
+    notes.push("表单区域当前没有可见尺寸（可能被收起），长图可能为空，HTML 仍在。");
+  }
+
+  return {
+    ok: true,
+    hasForm: true,
+    page: { title: String(doc.title || "").slice(0, 80), url: pageUrl },
+    html: parts.join("\n\n"),
+    notes: notes,
+    box: box,
+    overlay: Math.round(overlay || 0),
+    viewport: {
+      width: (view && view.innerWidth) || 0,
+      height: (view && view.innerHeight) || 0,
+      scrollX: (view && view.scrollX) || 0,
+      scrollY: (view && view.scrollY) || 0,
+      pageWidth: Math.max(doc.documentElement.scrollWidth || 0, doc.body.scrollWidth || 0),
+      pageHeight: Math.max(doc.documentElement.scrollHeight || 0, doc.body.scrollHeight || 0),
+      devicePixelRatio: (view && view.devicePixelRatio) || 1
+    }
+  };
+}
+
+/**
+ * 把表单区域拆成若干次「滚到某一位置再截当前视口」的计划。
+ * 坐标都是 CSS 像素。第一段含顶部；后面的段避开吸顶栏盖住的那一截（上一张已经截到了）。
+ */
+function planFormShots(pack, options) {
+  var box = pack && pack.box;
+  var vp = (pack && pack.viewport) || {};
+  if (!box || !(box.height > 1)) return { shots: [], truncated: false };
+  var pad = 12;
+  var viewH = vp.height || 800;
+  var viewW = vp.width || 1200;
+  var pageH = vp.pageHeight || (box.top + box.height + pad);
+  var pageW = vp.pageWidth || (box.left + box.width + pad);
+  var top = Math.max(0, box.top - pad);
+  var bottom = Math.min(pageH, box.top + box.height + pad);
+  var left = Math.max(0, box.left - pad);
+  var right = Math.min(pageW, box.left + box.width + pad);
+  var maxShots = (options && options.maxShots) || 8;
+  var overlay = Math.max(0, Math.min(pack.overlay || 0, viewH * 0.35));
+  var maxScrollY = Math.max(0, pageH - viewH);
+  var scrollX = Math.max(0, Math.min(left, Math.max(0, pageW - viewW)));
+  var shots = [];
+  var cursor = top;
+  while (cursor < bottom - 1 && shots.length < maxShots) {
+    var scrollY = Math.min(Math.max(0, cursor), maxScrollY);
+    var visTop = scrollY;
+    var visBottom = scrollY + viewH;
+    var sliceTop = Math.max(cursor, visTop);
+    if (shots.length && overlay && sliceTop < visTop + overlay) sliceTop = visTop + overlay;
+    var sliceBottom = Math.min(bottom, visBottom);
+    if (sliceBottom <= sliceTop + 1) break;
+    shots.push({
+      scrollX: scrollX,
+      scrollY: scrollY,
+      sliceTop: sliceTop,
+      sliceBottom: sliceBottom,
+      sliceLeft: left,
+      sliceRight: Math.min(right, scrollX + viewW)
+    });
+    if (sliceBottom >= bottom - 1) break;
+    var next = sliceBottom;
+    if (next <= cursor) break;
+    cursor = next;
+    if (scrollY >= maxScrollY - 1 && sliceBottom < bottom - 2) break;
+  }
+  var covered = shots.length ? shots[shots.length - 1].sliceBottom : top;
+  return { shots: shots, truncated: covered < bottom - 2, top: top, bottom: bottom };
+}
+
+function debugPackFileName(page, date) {
+  var title = String((page && page.title) || "页面");
+  title = title.replace(/[\\/:*?"<>|\s]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  if (!title) title = "页面";
+  if (title.length > 24) title = title.slice(0, 24);
+  var day = date || new Date();
+  function pad(n) { return String(n).padStart(2, "0"); }
+  var stamp = day.getFullYear() + pad(day.getMonth() + 1) + pad(day.getDate()) + "-" + pad(day.getHours()) + pad(day.getMinutes());
+  return "排查包-" + title + "-" + stamp + ".zip";
+}
+
+function crc32(bytes) {
+  var table = crc32.table;
+  if (!table) {
+    table = new Uint32Array(256);
+    for (var n = 0; n < 256; n += 1) {
+      var c = n;
+      for (var k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      table[n] = c >>> 0;
+    }
+    crc32.table = table;
+  }
+  var crc = 0xffffffff;
+  for (var i = 0; i < bytes.length; i += 1) crc = table[(crc ^ bytes[i]) & 255] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function u16(view, offset, value) {
+  view.setUint16(offset, value, true);
+}
+
+function u32(view, offset, value) {
+  view.setUint32(offset, value >>> 0, true);
+}
+
+/** 不压缩的 zip，侧栏里即可生成，不必再带压缩库。 */
+function buildStoredZip(files) {
+  var encoder = new TextEncoder();
+  var parts = [];
+  var central = [];
+  var offset = 0;
+  (files || []).forEach(function (file) {
+    var nameBytes = encoder.encode(String(file.name || "file"));
+    var data = file.data instanceof Uint8Array ? file.data : encoder.encode(String(file.data || ""));
+    var crc = crc32(data);
+    var local = new Uint8Array(30 + nameBytes.length);
+    var view = new DataView(local.buffer);
+    u32(view, 0, 0x04034b50);
+    u16(view, 4, 20);
+    u16(view, 8, 0);
+    u32(view, 14, crc);
+    u32(view, 18, data.length);
+    u32(view, 22, data.length);
+    u16(view, 26, nameBytes.length);
+    local.set(nameBytes, 30);
+    parts.push(local, data);
+
+    var cent = new Uint8Array(46 + nameBytes.length);
+    var cv = new DataView(cent.buffer);
+    u32(cv, 0, 0x02014b50);
+    u16(cv, 4, 20);
+    u16(cv, 6, 20);
+    u32(cv, 16, crc);
+    u32(cv, 20, data.length);
+    u32(cv, 24, data.length);
+    u16(cv, 28, nameBytes.length);
+    u32(cv, 42, offset);
+    cent.set(nameBytes, 46);
+    central.push(cent);
+    offset += local.length + data.length;
+  });
+  var centralSize = central.reduce(function (sum, item) { return sum + item.length; }, 0);
+  var end = new Uint8Array(22);
+  var ev = new DataView(end.buffer);
+  u32(ev, 0, 0x06054b50);
+  u16(ev, 8, central.length);
+  u16(ev, 10, central.length);
+  u32(ev, 12, centralSize);
+  u32(ev, 16, offset);
+  var blobs = parts.concat(central, [end]);
+  var total = blobs.reduce(function (sum, item) { return sum + item.length; }, 0);
+  var out = new Uint8Array(total);
+  var cursor = 0;
+  blobs.forEach(function (item) {
+    out.set(item, cursor);
+    cursor += item.length;
+  });
+  return out;
+}

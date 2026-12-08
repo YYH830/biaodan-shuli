@@ -52,6 +52,7 @@
   var formNotice = document.getElementById("formNotice");
   var formHint = document.getElementById("formHint");
   var captureFormBtn = document.getElementById("captureFormBtn");
+  var exportPackBtn = document.getElementById("exportPackBtn");
   var formSettingsBtn = document.getElementById("formSettingsBtn");
   var tabTemplates = document.getElementById("tabTemplates");
   var paneTemplates = document.getElementById("paneTemplates");
@@ -336,6 +337,10 @@
     progress.setAttribute("aria-hidden", busy ? "false" : "true");
     captureFormBtn.disabled = busy;
     setButtonLabel(captureFormBtn, busy && state.busyMode === "form" ? "正在抓取…" : "抓取当前表单");
+    if (exportPackBtn) {
+      exportPackBtn.disabled = busy;
+      setButtonLabel(exportPackBtn, busy && state.busyMode === "export" ? "正在导出…" : "导出排查包");
+    }
     setButtonLabel(saveTemplateBtn, busy && state.busyMode === "template-save" ? "正在保存…" : "保存为模版");
     if (saveTemplateBtn) saveTemplateBtn.disabled = busy;
     if (refreshTemplatesBtn) refreshTemplatesBtn.disabled = busy;
@@ -415,6 +420,7 @@
     if (counts.total) {
       headActions.appendChild(opButton("op-btn", "download", "下载 Markdown", "download"));
     }
+    headActions.appendChild(opButton("op-btn", "download", "导出排查包", "export-pack"));
     headActions.appendChild(opButton("op-btn", "clear", "清空历史", "clear-history"));
     card.appendChild(headActions);
 
@@ -506,6 +512,12 @@
       formNotice.appendChild(box);
     }
 
+    if (state.busy) {
+      document.querySelectorAll("#exportPackBtn, [data-action='export-pack']").forEach(function (btn) {
+        btn.disabled = true;
+        if (state.busyMode === "export") setButtonLabel(btn, "正在导出…");
+      });
+    }
     if (state.permission === "missing") {
       formHint.hidden = false;
       formHint.className = "pane-hint";
@@ -1075,6 +1087,208 @@
     });
   }
 
+  function runInPage(tabId, files, func, args) {
+    var target = { tabId: tabId, allFrames: false };
+    var ready = files && files.length
+      ? chrome.scripting.executeScript({ target: target, files: files })
+      : Promise.resolve();
+    return ready.then(function () {
+      return chrome.scripting.executeScript({
+        target: target,
+        func: func,
+        args: args || []
+      });
+    }).then(function (results) {
+      return results && results[0] ? results[0].result : null;
+    });
+  }
+
+  function scrollPageTo(pos) {
+    var prev = { x: window.scrollX || 0, y: window.scrollY || 0 };
+    window.scrollTo((pos && pos.x) || 0, (pos && pos.y) || 0);
+    return prev;
+  }
+
+  function waitMs(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  function loadDataUrl(url) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { reject(new Error("长图有一段没有读出来")); };
+      img.src = url;
+    });
+  }
+
+  /**
+   * 按 planFormShots 的切片，把多次视口截图裁成一张表单长图。
+   * 横向只保留视口里看得到的表单宽度。
+   */
+  function stitchFormShots(images, shots, viewport) {
+    var crops = [];
+    images.forEach(function (img, index) {
+      var shot = shots[index];
+      if (!shot || !viewport.width || !viewport.height) return;
+      var scaleX = img.width / viewport.width;
+      var scaleY = img.height / viewport.height;
+      var sx = Math.max(0, Math.round((shot.sliceLeft - shot.scrollX) * scaleX));
+      var sy = Math.max(0, Math.round((shot.sliceTop - shot.scrollY) * scaleY));
+      var sw = Math.max(1, Math.round((shot.sliceRight - shot.sliceLeft) * scaleX));
+      var sh = Math.max(1, Math.round((shot.sliceBottom - shot.sliceTop) * scaleY));
+      if (sx >= img.width || sy >= img.height) return;
+      if (sx + sw > img.width) sw = img.width - sx;
+      if (sy + sh > img.height) sh = img.height - sy;
+      if (sw < 1 || sh < 1) return;
+      crops.push({ img: img, sx: sx, sy: sy, sw: sw, sh: sh });
+    });
+    if (!crops.length) throw new Error("没有截到表单区域");
+    var width = crops.reduce(function (max, item) { return Math.max(max, item.sw); }, 1);
+    var height = crops.reduce(function (sum, item) { return sum + item.sh; }, 0);
+    var scale = height > 16000 ? 16000 / height : 1;
+    var canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    var ctx = canvas.getContext("2d");
+    var y = 0;
+    crops.forEach(function (item) {
+      var dh = Math.round(item.sh * scale);
+      ctx.drawImage(item.img, item.sx, item.sy, item.sw, item.sh, 0, y, Math.round(item.sw * scale), dh);
+      y += dh;
+    });
+    return new Promise(function (resolve, reject) {
+      canvas.toBlob(function (blob) {
+        if (!blob) {
+          reject(new Error("没有生成长图"));
+          return;
+        }
+        blob.arrayBuffer().then(function (buf) {
+          resolve({ bytes: new Uint8Array(buf), scaled: scale < 1 });
+        }, reject);
+      }, "image/png");
+    });
+  }
+
+  function downloadBlob(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+  }
+
+  function exportDebugPack() {
+    if (state.busy) return;
+    setBusy(true, "export");
+    state.formNotice = null;
+    renderFormPane();
+    var tab = null;
+    var pack = null;
+    var savedScroll = null;
+    getActiveTab().then(assertReadableTab).then(function (active) {
+      tab = active;
+      return runInPage(tab.id, ["content/debugpack.js"], function () {
+        return captureDebugDom();
+      });
+    }).then(function (result) {
+      pack = result;
+      if (!pack || pack.ok === false || !pack.hasForm) {
+        var empty = new Error((pack && pack.message) || "当前页没有找到表单，未导出。请打开带表单的页面后再试。");
+        empty.code = "no-form";
+        throw empty;
+      }
+      var plan = planFormShots(pack, { maxShots: 8 });
+      if (!pack.box || !plan.shots.length) {
+        return { plan: plan, images: [], shotNote: "表单区域当前没有可见高度，包里只有 HTML。" };
+      }
+      return runInPage(tab.id, [], scrollPageTo, [{ x: plan.shots[0].scrollX, y: pack.viewport.scrollY }]).then(function (prev) {
+        savedScroll = prev || { x: pack.viewport.scrollX, y: pack.viewport.scrollY };
+        var images = [];
+        var chain = Promise.resolve();
+        plan.shots.forEach(function (shot) {
+          chain = chain.then(function () {
+            return runInPage(tab.id, [], scrollPageTo, [{ x: shot.scrollX, y: shot.scrollY }]);
+          }).then(function () {
+            return waitMs(160);
+          }).then(function () {
+            return chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+          }).then(function (dataUrl) {
+            return loadDataUrl(dataUrl);
+          }).then(function (img) {
+            images.push(img);
+          });
+        });
+        return chain.then(function () {
+          return { plan: plan, images: images, shotNote: "" };
+        });
+      });
+    }).then(function (shot) {
+      var notes = (pack.notes || []).slice();
+      if (shot.plan && shot.plan.truncated) notes.push("长图只覆盖了表单区域的前几屏，更下面的部分没有截全。");
+      if (shot.shotNote) notes.push(shot.shotNote);
+      notes.push("长图按标签页当时的可见宽度截取。侧栏打开时页面会窄一些；吸顶栏可能挡住后面几段的顶边，第一段仍包含顶部。");
+      var readme = [
+        "表单梳理排查包",
+        "页面：" + ((pack.page && pack.page.title) || "无标题"),
+        "地址：" + ((pack.page && pack.page.url) || ""),
+        ""
+      ].concat(notes).join("\n");
+      var files = [
+        { name: "readme.txt", data: readme },
+        { name: "form.html", data: pack.html || "" }
+      ];
+      var imageTask = shot.images && shot.images.length
+        ? stitchFormShots(shot.images, shot.plan.shots, pack.viewport).then(function (png) {
+          files.push({ name: "form-long.png", data: png.bytes });
+          if (png.scaled) notes.push("长图过高，已缩小后放进压缩包。");
+        })
+        : Promise.resolve();
+      return imageTask.then(function () {
+        files[0].data = [
+          "表单梳理排查包",
+          "页面：" + ((pack.page && pack.page.title) || "无标题"),
+          "地址：" + ((pack.page && pack.page.url) || ""),
+          ""
+        ].concat(notes).join("\n");
+        var zip = buildStoredZip(files);
+        var name = debugPackFileName(pack.page, new Date());
+        downloadBlob(new Blob([zip], { type: "application/zip" }), name);
+        var hasImage = files.some(function (file) { return file.name === "form-long.png"; });
+        state.formNotice = {
+          tone: "",
+          text: "已下载「" + name + "」。包里有 form.html" + (hasImage ? " 和 form-long.png。" : "。长图没有生成。")
+        };
+      });
+    }).catch(function (err) {
+      if (err && err.name === "AbortError") return;
+      var text = err && err.code === "no-form" ? err.message : friendlyTabError(err);
+      if (pack && pack.hasForm && err && err.code !== "no-form") {
+        try {
+          var fallback = buildStoredZip([
+            { name: "readme.txt", data: "长图失败：" + text + "\n" + ((pack.notes || []).join("\n")) },
+            { name: "form.html", data: pack.html || "" }
+          ]);
+          var name = debugPackFileName(pack.page, new Date());
+          downloadBlob(new Blob([fallback], { type: "application/zip" }), name);
+          text = "长图没有截成，已改为只下载 HTML（" + name + "）。" + text;
+        } catch (ignore) {}
+      }
+      state.formNotice = { tone: "error", text: text };
+    }).finally(function () {
+      var restore = savedScroll
+        ? runInPage(tab.id, [], scrollPageTo, [savedScroll]).catch(function () {})
+        : Promise.resolve();
+      restore.finally(function () {
+        setBusy(false);
+        renderFormPane();
+      });
+    });
+  }
+
   function downloadMarkdown() {
     if (!state.extraction || !countFields(state.extraction).total) return;
     var markdown = FormTable.markdown(state.extraction, state.writeup || {});
@@ -1428,6 +1642,11 @@
   captureFormBtn.addEventListener("click", function () {
     requestPageAccessNow().then(function () { captureForm(); });
   });
+  if (exportPackBtn) {
+    exportPackBtn.addEventListener("click", function () {
+      requestPageAccessNow().then(function () { exportDebugPack(); });
+    });
+  }
   formSettingsBtn.addEventListener("click", openSettings);
   settingsBtn.addEventListener("click", openSettings);
 
@@ -1435,6 +1654,9 @@
     var target = event.target.closest("[data-action]");
     if (!target) return;
     if (target.dataset.action === "download") downloadMarkdown();
+    if (target.dataset.action === "export-pack") {
+      requestPageAccessNow().then(function () { exportDebugPack(); });
+    }
     if (target.dataset.action === "clear-history") clearFormHistory();
   });
 

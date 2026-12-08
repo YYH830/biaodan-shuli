@@ -84,6 +84,13 @@
               <span class="btn-label">模型配置</span>
             </button>
           </div>
+          <button type="button" class="op-btn export-pack-btn" id="exportPackBtn">
+            <svg class="op-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 4v10"/><path d="m8 10 4 4 4-4"/><path d="M5 18h14"/>
+            </svg>
+            <span class="btn-label">导出排查包</span>
+          </button>
+          <p class="field-hint">一次下载表单区域的 HTML 和长图，方便发给助手看结构。</p>
           <p class="pane-hint" id="formHint" hidden></p>
         </div>
       </div>
@@ -161,6 +168,7 @@
     </footer>
   </section>
 
+  <script src="../content/debugpack.js"></script>
   <script src="../content/extract.js"></script>
   <script src="../content/readPage.js"></script>
   <script src="../shared/api.js"></script>
