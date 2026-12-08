@@ -299,7 +299,8 @@ body {
 }
 
 .export-pack-btn {
-  width: 100%;
+  width: auto;
+  align-self: flex-start;
   margin-top: 8px;
 }
 
