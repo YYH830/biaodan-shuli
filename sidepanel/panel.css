@@ -460,7 +460,10 @@ body {
 .rule-table td:nth-child(2) { min-width: 72px; color: var(--muted); white-space: nowrap; overflow-wrap: normal; }
 .rule-table td:nth-child(3) { min-width: 72px; white-space: nowrap; }
 .rule-table td:nth-child(4) { min-width: 64px; white-space: nowrap; }
-.rule-table td:nth-child(5) { min-width: 220px; }
+.rule-table td:nth-child(5) { min-width: 104px; } /* 默认值：可换行，勿 nowrap */
+.rule-table td:nth-child(6) { min-width: 96px; } /* 值来源 */
+.rule-table td:nth-child(7) { min-width: 100px; } /* 示例 / 格式 */
+.rule-table td:nth-child(8) { min-width: 220px; } /* 字段说明 */
 .rule-table td.col-note,
 .rule-table th.col-note {
   min-width: 180px;
