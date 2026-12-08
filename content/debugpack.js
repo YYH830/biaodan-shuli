@@ -1,5 +1,5 @@
 /**
- * 导出「排查包」用的只读采集。
+ * 「导出前端」用的只读采集。
  *
  * 会被侧栏用 chrome.scripting.executeScript 注进当前页，也会被测试直接调用。
  * 不改页面上的表单值。调用方若要截长图，会暂时滚动窗口，截完再滚回去。
@@ -370,7 +370,7 @@ function debugPackFileName(page, date) {
   var day = date || new Date();
   function pad(n) { return String(n).padStart(2, "0"); }
   var stamp = day.getFullYear() + pad(day.getMonth() + 1) + pad(day.getDate()) + "-" + pad(day.getHours()) + pad(day.getMinutes());
-  return "排查包-" + title + "-" + stamp + ".zip";
+  return "前端导出-" + title + "-" + stamp + ".zip";
 }
 
 function crc32(bytes) {

@@ -89,5 +89,5 @@ for (let i = 0; i < zip.length - 4; i += 1) {
 }
 assert.deepEqual(names, ["readme.txt", "form.html", "form-long.png"]);
 const fileName = sampleWin.debugPackFileName({ title: "示例 注册/表" }, new Date(2026, 11, 8, 3, 30));
-assert.match(fileName, /^排查包-示例-注册-表-20261208-0330\.zip$/);
+assert.match(fileName, /^前端导出-示例-注册-表-20261208-0330\.zip$/);
 console.log("debugpack zip: ok");

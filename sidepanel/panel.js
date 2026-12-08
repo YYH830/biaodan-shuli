@@ -339,7 +339,7 @@
     setButtonLabel(captureFormBtn, busy && state.busyMode === "form" ? "正在抓取…" : "抓取当前表单");
     if (exportPackBtn) {
       exportPackBtn.disabled = busy;
-      setButtonLabel(exportPackBtn, busy && state.busyMode === "export" ? "正在导出…" : "导出排查包");
+      setButtonLabel(exportPackBtn, busy && state.busyMode === "export" ? "正在导出…" : "导出前端");
     }
     setButtonLabel(saveTemplateBtn, busy && state.busyMode === "template-save" ? "正在保存…" : "保存为模版");
     if (saveTemplateBtn) saveTemplateBtn.disabled = busy;
@@ -420,7 +420,7 @@
     if (counts.total) {
       headActions.appendChild(opButton("op-btn", "download", "下载 Markdown", "download"));
     }
-    headActions.appendChild(opButton("op-btn", "download", "导出排查包", "export-pack"));
+    headActions.appendChild(opButton("op-btn", "download", "导出前端", "export-pack"));
     headActions.appendChild(opButton("op-btn", "clear", "清空历史", "clear-history"));
     card.appendChild(headActions);
 
@@ -1232,7 +1232,7 @@
       if (shot.shotNote) notes.push(shot.shotNote);
       notes.push("长图按标签页当时的可见宽度截取。侧栏打开时页面会窄一些；吸顶栏可能挡住后面几段的顶边，第一段仍包含顶部。");
       var readme = [
-        "表单梳理排查包",
+        "前端导出",
         "页面：" + ((pack.page && pack.page.title) || "无标题"),
         "地址：" + ((pack.page && pack.page.url) || ""),
         ""
@@ -1249,7 +1249,7 @@
         : Promise.resolve();
       return imageTask.then(function () {
         files[0].data = [
-          "表单梳理排查包",
+          "前端导出",
           "页面：" + ((pack.page && pack.page.title) || "无标题"),
           "地址：" + ((pack.page && pack.page.url) || ""),
           ""
