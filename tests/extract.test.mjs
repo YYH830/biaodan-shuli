@@ -1181,3 +1181,85 @@ assert.ok(!sections21.some((section) => section.title === "未命名区块"), "�
 assert.ok(sections21.some((section) => section.title === "报名信息"));
 
 console.log("extract 1.0.21 section / radio-group / cascader dedupe: ok");
+
+// 1.0.22: 标题在 el-form 外层，或是 title/bar/分割线短标题时，侧栏表标题用该文案
+const sectionHtml = `<!DOCTYPE html><html><body>
+<h1>活动管理</h1>
+<p>这里是一段很长的页面介绍，不应该被当成任何一个字段的区块标题。</p>
+<div class="el-dialog" role="dialog">
+  <div class="el-dialog__header"><span class="el-dialog__title">编辑活动</span></div>
+  <div class="el-dialog__body">
+    <div class="block">
+      <div class="block-head"><span class="title">基本信息</span></div>
+      <div class="block-body">
+        <form class="el-form">
+          <div class="el-form-item">
+            <label class="el-form-item__label">活动名称</label>
+            <div class="el-form-item__content"><input id="sec-name"></div>
+          </div>
+        </form>
+      </div>
+    </div>
+    <form class="el-form">
+      <span class="title">主办信息</span>
+      <div class="el-form-item">
+        <label class="el-form-item__label">主办方</label>
+        <div class="el-form-item__content"><input id="sec-host"></div>
+      </div>
+      <div class="title-bar">承办信息</div>
+      <div class="el-form-item">
+        <label class="el-form-item__label">承办方</label>
+        <div class="el-form-item__content"><input id="sec-org"></div>
+      </div>
+      <div class="ant-divider ant-divider-horizontal"><span class="ant-divider-inner-text">人员信息</span></div>
+      <div class="ant-form-item">
+        <div class="ant-form-item-label"><label>联系人</label></div>
+        <div class="ant-form-item-control"><input id="sec-person"></div>
+      </div>
+      <div class="el-form-item"><label class="el-form-item__label">补充说明</label></div>
+      <div class="el-form-item">
+        <label class="el-form-item__label">备注</label>
+        <div class="el-form-item__content"><input id="sec-note"></div>
+      </div>
+    </form>
+  </div>
+</div>
+</body></html>`;
+
+const sectionDom = new JSDOM(sectionHtml, {
+  url: "https://example.com/sections",
+  runScripts: "outside-only",
+  pretendToBeVisual: true
+});
+load(sectionDom, "content/extract.js");
+const sectionResult = sectionDom.window.extractFormFields();
+const sectionFields = fieldsOf(sectionResult);
+
+function legendById(id) {
+  const field = sectionFields.find((item) => item.id === id);
+  assert.ok(field, "应抓到 " + id);
+  return field.legend;
+}
+
+assert.equal(legendById("sec-name"), "基本信息", "表单外层 head 里的标题应被读到");
+assert.notEqual(legendById("sec-name"), "编辑活动", "对话框标题不是区块名");
+assert.notEqual(legendById("sec-name"), "活动管理");
+assert.equal(legendById("sec-host"), "主办信息", "span.title 应作为上方区块标题");
+assert.equal(legendById("sec-org"), "承办信息", "title-bar 应作为上方区块标题");
+assert.equal(legendById("sec-person"), "人员信息", "分割线内文应作为区块标题");
+assert.equal(legendById("sec-note"), "补充说明", "没有控件的表单项标题应作为区块标题");
+
+const sectionTableCtx = {};
+vm.createContext(sectionTableCtx);
+vm.runInContext(fs.readFileSync(path.join(root, "shared/table.js"), "utf8"), sectionTableCtx);
+const sectionTables = sectionTableCtx.FormTable.sections(sectionResult);
+const sectionTitles = sectionTables.map((item) => item.title);
+assert.ok(sectionTitles.indexOf("基本信息") !== -1);
+assert.ok(sectionTitles.indexOf("主办信息") !== -1);
+assert.ok(sectionTitles.indexOf("承办信息") !== -1);
+assert.ok(sectionTitles.indexOf("人员信息") !== -1);
+assert.ok(sectionTitles.indexOf("补充说明") !== -1);
+assert.ok(sectionTitles.indexOf("未命名区块") === -1, "这些字段都有标题依据，不应再是未命名区块");
+assert.ok(sectionTitles.indexOf("编辑活动") === -1);
+
+console.log("extract 1.0.22 wrapped section titles: ok");

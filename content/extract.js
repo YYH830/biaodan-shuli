@@ -165,9 +165,36 @@ function extractFormFields() {
     ".group-title",
     ".module-title",
     ".header-title",
+    ".form-item-title",
+    ".item-title",
+    ".title-bar",
+    ".bar-title",
+    ".section-header",
+    ".section-head",
+    ".block-header",
+    ".block-head",
+    ".form-header",
+    ".form-head",
+    ".box-title",
+    ".box-header",
+    ".panel-heading",
+    ".panel-header",
+    ".el-divider",
+    ".ant-divider",
+    ".ant-divider-inner-text",
+    ".ivu-divider",
+    ".ivu-divider-inner-text",
+    ".n-divider",
+    ".n-divider__title",
+    ".arco-divider",
+    ".arco-divider-text",
     "[class*='section-title']",
     "[class*='block-title']",
-    "[class*='group-title']"
+    "[class*='group-title']",
+    "[class*='form-title']",
+    "[class*='title-bar']",
+    "[class*='divider-text']",
+    "[class*='divider__text']"
   ].join(", ");
 
   var notes = [
@@ -2257,39 +2284,106 @@ function extractFormFields() {
     return false;
   }
 
+  function isDialogChrome(node) {
+    if (!node || !node.matches) return false;
+    try {
+      return node.matches([
+        ".el-dialog__header",
+        ".el-dialog__footer",
+        ".el-dialog__title",
+        ".el-drawer__header",
+        ".el-drawer__footer",
+        ".el-message-box__header",
+        ".ant-modal-header",
+        ".ant-modal-footer",
+        ".ant-modal-title",
+        ".ant-drawer-header",
+        ".ant-drawer-title",
+        ".n-modal-header",
+        ".n-drawer-header"
+      ].join(", "));
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function classLooksLikeSectionTitle(node) {
+    var cls = classBlob(node).toLowerCase();
+    if (!cls) return false;
+    // 字段标签、窗口标题、气泡，不是表单区块。
+    if (/form-item__label|form-item-label|item-label|dialog__title|drawer__title|drawer-title|modal-title|tooltip|popper|popover|breadcrumb|message-box|page-header/.test(cls)) return false;
+    return /title|header|heading|headline|caption|divider|title-bar|section-bar|block-head|form-head/.test(cls);
+  }
+
+  function insideFormItem(node) {
+    if (!node || !node.closest) return false;
+    try {
+      var item = node.closest(".el-form-item, .ant-form-item, .n-form-item, .arco-form-item, .ivu-form-item, .form-item, .form-group");
+      return !!(item && item !== node);
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function findTitleElement(node) {
+    if (!node) return null;
+    var selfKnown = false;
+    try {
+      selfKnown = (node.matches && node.matches(SECTION_TITLE_SELECTOR)) || classLooksLikeSectionTitle(node);
+    } catch (err) { selfKnown = false; }
+    if (selfKnown && !insideFormItem(node)) return node;
+    if (hasFieldControl(node) || !node.querySelectorAll) return null;
+    var found = null;
+    try {
+      var list = node.querySelectorAll(SECTION_TITLE_SELECTOR + ", [class*='title'], [class*='header'], [class*='divider'], [class*='Title'], [class*='Header']");
+      Array.prototype.forEach.call(list, function (cand) {
+        if (found || cand === node) return;
+        if (insideFormItem(cand)) return;
+        var tagged = false;
+        try { tagged = cand.matches && cand.matches(SECTION_TITLE_SELECTOR); } catch (err) { tagged = false; }
+        if (tagged || classLooksLikeSectionTitle(cand)) found = cand;
+      });
+    } catch (err) { found = null; }
+    return found;
+  }
+
   /**
    * 从一个兄弟节点读区块标题。
    * skipPlainText：紧挨控件的纯文本通常是字段名（昵称），不是「基本信息」这种区块名。
    */
   function titleFromNode(node, skipPlainText) {
-    if (!node || node.nodeType !== 1) return "";
+    if (!node || node.nodeType !== 1 || isDialogChrome(node)) return "";
     var tag = String(node.tagName || "").toLowerCase();
     if (tag === "label" || tag === "button" || tag === "a" || tag === "option" || tag === "script" || tag === "style") return "";
-    if (isFormItemNode(node) || isNativeControl(node) || isWidgetHost(node)) return "";
+    if (isNativeControl(node) || isWidgetHost(node)) return "";
     try {
       if (node.matches && node.matches(".el-form-item__label, .el-form-item__content, .ant-form-item-label, .ant-form-item-control, .form-item-label, " + HINT_SELECTOR)) return "";
     } catch (err) {}
 
-    var known = null;
-    try {
-      if (node.matches && node.matches(SECTION_TITLE_SELECTOR)) known = node;
-      else if (!hasFieldControl(node) && node.querySelector) known = node.querySelector(SECTION_TITLE_SELECTOR);
-    } catch (err) { known = null; }
-    if (known) {
-      // 标题节点如果落在表单项里面，那是字段标签，不是区块。
-      var insideItem = false;
+    // 只有标签、没有控件的表单项，常见于「基本信息」这种整行标题。
+    if (isFormItemNode(node)) {
+      if (hasFieldControl(node)) return "";
+      var lab = null;
       try {
-        insideItem = !!(known.closest && known.closest(".el-form-item, .ant-form-item, .n-form-item, .arco-form-item, .ivu-form-item, .form-item, .form-group"));
-      } catch (err) { insideItem = false; }
-      if (!insideItem || known === node) {
-        var knownText = cleanSectionTitle(known);
-        if (knownText) return knownText;
-      }
+        lab = node.querySelector(".el-form-item__label, .ant-form-item-label label, .ant-form-item-label, .n-form-item-label, label");
+      } catch (err) { lab = null; }
+      return cleanSectionTitle(lab || node);
+    }
+
+    var known = findTitleElement(node);
+    if (known) {
+      var knownText = cleanSectionTitle(known);
+      if (knownText) return knownText;
     }
 
     if (skipPlainText || hasFieldControl(node)) return "";
-    // span / small 上的短文案多半是字段名或提示，不是区块标题。
-    if (/^(span|small|em|strong|b|i|font|abbr|cite|mark|sup|sub|u|s)$/.test(tag)) return "";
+    // small 上的短文案多半是提示。span/strong 要嘛带标题类，要嘛是纯短中文（表单项上方的小标题）。
+    if (/^(small|em|i|font|abbr|cite|mark|sup|sub|u|s)$/.test(tag) && !classLooksLikeSectionTitle(node)) return "";
+    if (/^(span|strong|b)$/.test(tag) && !classLooksLikeSectionTitle(node)) {
+      var inlineText = cleanSectionTitle(node);
+      if (!inlineText || !/^[\u4e00-\u9fff]{2,8}$/.test(inlineText)) return "";
+      return inlineText;
+    }
     var plain = cleanSectionTitle(node);
     if (!plain || /[，,。！？；;]/.test(plain)) return "";
     return plain;
@@ -2311,22 +2405,22 @@ function extractFormFields() {
       title = cleanSectionTitle(tab);
       if (title) return title;
     }
-    return "";
-  }
-
-  // 表单 / 卡片外面紧挨着的标题。遇到说明段落就停，避免把页面 h1 套到每个字段上。
-  function adjacentSectionTitle(block) {
-    if (!block) return "";
-    var prev = block.previousElementSibling;
-    var guard = 0;
-    while (prev && guard < 4) {
-      var title = titleFromNode(prev, false);
+    // 没有 aria 关联时，按页签和面板的顺序对齐。只认已经写在页签上的文字。
+    var tabsRoot = null;
+    try {
+      tabsRoot = node.closest(".el-tabs, .ant-tabs, .n-tabs, .arco-tabs, .ivu-tabs");
+    } catch (err) { tabsRoot = null; }
+    if (!tabsRoot || !tabsRoot.querySelectorAll) return "";
+    var panes = [];
+    var tabs = [];
+    try {
+      panes = tabsRoot.querySelectorAll(".el-tab-pane, .ant-tabs-tabpane, .n-tab-pane, .arco-tabs-pane, .ivu-tabs-tabpane, [role='tabpanel']");
+      tabs = tabsRoot.querySelectorAll(".el-tabs__item, .ant-tabs-tab, .n-tabs-tab, .arco-tabs-tab, .ivu-tabs-tab, [role='tab']");
+    } catch (err) { return ""; }
+    var index = Array.prototype.indexOf.call(panes, node);
+    if (index >= 0 && tabs[index]) {
+      title = cleanSectionTitle(tabs[index]);
       if (title) return title;
-      var text = plainText(prev);
-      var prevTag = String(prev.tagName || "").toLowerCase();
-      if (text.length > 24 || prevTag === "form" || prevTag === "p" || prevTag === "table" || hasFieldControl(prev)) return "";
-      prev = prev.previousElementSibling;
-      guard += 1;
     }
     return "";
   }
@@ -2342,6 +2436,11 @@ function extractFormFields() {
       var prev = node.previousElementSibling;
       var guard = 0;
       while (prev && guard < 40) {
+        if (isDialogChrome(prev)) {
+          prev = prev.previousElementSibling;
+          guard += 1;
+          continue;
+        }
         var title = titleFromNode(prev, skipPlain);
         if (title) return title;
         var prevTag = String(prev.tagName || "").toLowerCase();
@@ -2358,14 +2457,12 @@ function extractFormFields() {
       if (!parent) break;
       var parentTag = String(parent.tagName || "").toLowerCase();
       if (parentTag === "body" || parentTag === "html") break;
+      // 窗口外壳到此为止，避免把「编辑」「新增」对话框标题套到每个区块上。
+      // 不在 form / .el-form 停：区块标题常常包在表单外面的 head 里。
       try {
-        if (parent.matches && parent.matches("[role='dialog'], .el-dialog, .el-drawer, .ant-modal, .ant-modal-body, .ant-drawer, .ant-drawer-body")) break;
+        if (parent.matches && parent.matches("[role='dialog'], .el-dialog, .el-drawer, .ant-modal, .ant-drawer, .n-modal, .n-drawer")) break;
       } catch (err) {}
-      // 表单边界内没找到时，只看表单紧邻的前一个标题。
-      if (parentTag === "form") return adjacentSectionTitle(parent);
-      try {
-        if (parent.matches && parent.matches(".el-form, .ant-form, .n-form, .arco-form, .ivu-form")) return adjacentSectionTitle(parent);
-      } catch (err) {}
+      if (isDialogChrome(parent)) break;
       node = parent;
       depth += 1;
     }
@@ -2376,28 +2473,31 @@ function extractFormFields() {
     if (!el || !el.closest) return "";
     var card = null;
     try {
-      card = el.closest(".el-card, .ant-card, .ant-pro-card, .n-card, .arco-card, .ivu-card, .box-card, .el-collapse-item, .ant-collapse-item, .el-step, .ant-steps-item, .el-descriptions, .ant-descriptions, .form-section, .form-block, .section-card");
+      card = el.closest(".el-card, .ant-card, .ant-pro-card, .n-card, .arco-card, .ivu-card, .box-card, .box, .panel, .el-collapse-item, .ant-collapse-item, .el-step, .ant-steps-item, .el-descriptions, .ant-descriptions, .form-section, .form-block, .section-card, .form-panel");
     } catch (err) { card = null; }
     if (!card) return "";
     var header = null;
     try {
-      header = card.querySelector(".el-card__header, .ant-card-head-title, .ant-pro-card-title, .n-card-header, .arco-card-header, .ivu-card-head, .card-header, .el-collapse-item__header, .el-collapse-item__title, .ant-collapse-header, .ant-collapse-header-text, .el-step__title, .ant-steps-item-title, .el-descriptions__title, .ant-descriptions-title, .section-title, .form-block-title, .block-title, .card-title, .panel-title");
+      header = card.querySelector(".el-card__header, .ant-card-head-title, .ant-pro-card-title, .n-card-header, .arco-card-header, .ivu-card-head, .card-header, .box-header, .box-title, .panel-heading, .panel-header, .el-collapse-item__header, .el-collapse-item__title, .ant-collapse-header, .ant-collapse-header-text, .el-step__title, .ant-steps-item-title, .el-descriptions__title, .ant-descriptions-title, .section-title, .form-block-title, .block-title, .card-title, .panel-title");
     } catch (err) { header = null; }
     return cleanSectionTitle(header);
   }
 
-  function legendOf(el) {
-    var fieldset = el.closest ? el.closest("fieldset") : null;
-    if (fieldset) {
-      var legend = null;
-      try { legend = fieldset.querySelector(":scope > legend") || fieldset.querySelector("legend"); } catch (err) { legend = fieldset.querySelector("legend"); }
-      var legendText = cleanSectionTitle(legend);
-      if (legendText) return legendText;
-    }
+  function fieldsetLegend(el) {
+    var fieldset = el && el.closest ? el.closest("fieldset") : null;
+    if (!fieldset) return "";
+    var legend = null;
+    try { legend = fieldset.querySelector(":scope > legend") || fieldset.querySelector("legend"); } catch (err) { legend = fieldset.querySelector("legend"); }
+    return cleanSectionTitle(legend);
+  }
 
-    // 先找离字段最近的分割线 / 小标题 / 页签，再退回卡片头。没有依据就留空。
+  function legendOf(el) {
+    // 先找离字段最近的分割线 / 小标题 / 页签。fieldset 和卡片头只在外面没有更近标题时用。
+    // 没有依据就留空，不编造。
     var walked = walkSectionTitle(el);
     if (walked) return walked;
+    var fromFieldset = fieldsetLegend(el);
+    if (fromFieldset) return fromFieldset;
     return containerHeaderTitle(el);
   }
 
